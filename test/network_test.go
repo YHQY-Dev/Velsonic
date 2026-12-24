@@ -32,6 +32,44 @@ func (s *pipeSource) interrupt() func() {
 	s.SetReadDeadline(time.Now().Add(-time.Second))
 	return func() { s.SetReadDeadline(time.Time{}) }
 }
+
+// A new range starts at the next byte supplied by the test writer.
+type rangeSource struct{ *pipeSource }
+
+func (*rangeSource) SeekFrame(int64) error { return nil }
+
+func TestSeekBlockedRangesAndChain(t *testing.T) {
+	e, d := engine(t, stereo, 4)
+	reader, writer := net.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	s := &rangeSource{&pipeSource{reader, make(chan struct{}, 1)}}
+	p := play(t, e, s, v.Options{Interrupt: s.interrupt, PrebufferFrames: 1})
+	defer p.Stop()
+	next := prepared(t, e, 3, 4)
+	check(t, writer.SetWriteDeadline(time.Now().Add(5*time.Second)))
+	for i := 1; i <= 64; i++ {
+		await(t, s.reading)
+		_, err := writer.Write([]byte{99})
+		check(t, err)
+		await(t, s.reading)
+		check(t, p.Chain(next))
+		check(t, p.SeekFrame(int64(i)))
+	}
+	await(t, s.reading)
+	check(t, p.Chain(next))
+	_, err := writer.Write([]byte{1, 2})
+	check(t, err)
+	check(t, writer.Close())
+	loaded(t, p)
+	var block [4]float32
+	check(t, d.Pull(block[:]))
+	check(t, d.Advance(2))
+	if block != [4]float32{1, 2, 3, 4} || p.Status().Position != 65 || next.Status().State != v.Ended {
+		t.Fatal(block, p.Status(), next.Status())
+	}
+}
+
 func TestBlockedTransportDoesNotStallPeer(t *testing.T) {
 	e, d := engine(t, stereo, 4)
 	reader, writer := net.Pipe()
