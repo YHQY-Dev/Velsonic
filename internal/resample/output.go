@@ -125,6 +125,9 @@ func (d *Output) fill() {
 			break
 		}
 	}
+	// Sanitize before matrix multiplication and filter history, not after:
+	// even a zero matrix weight propagates NaN to unrelated channels.
+	pcm.Sanitize(d.input[:used])
 	for off := 0; off+d.in <= used; off += d.in {
 		dst := int(d.filled%int64(len(d.ring)/d.out)) * d.out
 		d.mix.Apply(d.ring[dst:dst+d.out], d.input[off:off+d.in])

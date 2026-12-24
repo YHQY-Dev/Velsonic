@@ -6,6 +6,8 @@ package analysis
 import (
 	"errors"
 	"math"
+
+	"github.com/YHQY-Dev/velsonic/internal/pcm"
 )
 
 var ErrFormat = errors.New("analysis: invalid sample rate, channel weights or waveform configuration")
@@ -70,6 +72,7 @@ func NewMeter(rate int, weights []float64, binFrames int, emit func(Peak)) (*Met
 // Add accepts interleaved samples, including partial frames across calls.
 func (m *Meter) Add(samples []float32) {
 	for _, v := range samples {
+		v = pcm.Finite(v)
 		if m.emit != nil {
 			if m.binFrames == 0 && m.channel == 0 {
 				m.bin = Peak{v, v}

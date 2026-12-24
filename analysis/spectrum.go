@@ -5,6 +5,8 @@ import (
 	"math"
 	"math/bits"
 	"math/cmplx"
+
+	"github.com/YHQY-Dev/velsonic/internal/pcm"
 )
 
 // Spectrum computes a one-sided linear amplitude spectrum of one channel.
@@ -39,14 +41,14 @@ func NewSpectrum(size int) (*Spectrum, error) {
 // Amplitudes reads exactly size interleaved frames. Bin k corresponds to
 // k*sampleRate/size Hz. dst must hold size/2+1 values, including DC and
 // Nyquist. A full-scale bin-centered sinusoid has unit amplitude.
-func (s *Spectrum) Amplitudes(dst []float64, pcm []float32, channels, channel int) error {
+func (s *Spectrum) Amplitudes(dst []float64, samples []float32, channels, channel int) error {
 	n := len(s.window)
-	if channels < 1 || channel < 0 || channel >= channels || len(pcm)%channels != 0 || len(pcm)/channels != n || len(dst) < n/2+1 {
+	if channels < 1 || channel < 0 || channel >= channels || len(samples)%channels != 0 || len(samples)/channels != n || len(dst) < n/2+1 {
 		return errSpectrum
 	}
 	x := s.work
 	for i, w := range s.window {
-		x[s.reverse[i]] = complex(w*float64(pcm[i*channels+channel]), 0)
+		x[s.reverse[i]] = complex(w*float64(pcm.Finite(samples[i*channels+channel])), 0)
 	}
 	for width := 2; width <= n; width *= 2 {
 		half, step := width/2, n/width

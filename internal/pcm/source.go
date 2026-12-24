@@ -1,6 +1,23 @@
 package pcm
 
-import "errors"
+import (
+	"errors"
+	"math"
+)
+
+// Finite replaces NaNs and infinities with silence, preserving finite headroom.
+func Finite(x float32) float32 {
+	if math.Float32bits(x)&0x7f800000 == 0x7f800000 {
+		return 0
+	}
+	return x
+}
+
+func Sanitize(samples []float32) {
+	for i, x := range samples {
+		samples[i] = Finite(x)
+	}
+}
 
 var ErrFormat = errors.New("velsonic: invalid PCM format")
 

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/YHQY-Dev/velsonic/internal/dsp"
+	"github.com/YHQY-Dev/velsonic/internal/pcm"
 )
 
 // EQBand configures one peaking filter at the device sample rate.
@@ -42,6 +43,8 @@ func (e *Engine) SetLimiter(l Limiter) error {
 func (e *Engine) limitMix(dst []float32) {
 	l := e.limiter.Load()
 	if l == nil {
+		// Finite inputs can still overflow during mixing.
+		pcm.Sanitize(dst)
 		e.envelope = 1
 		return
 	}
