@@ -72,6 +72,10 @@ defer engine.Close()
 - 设备失效时保留尚未确认呈现的帧，按原选择策略重连，约 5 秒仍未恢复则结束引擎并通过 `Engine.Close()` 返回错误。指定端点不会自动改播到其他声卡。切换或断开可能短暂停顿；若末次时钟不可读，少量音频可能重复。
 - 默认测试不打开声卡。在 Windows 上设置 `VELSONIC_WASAPI_TEST=1` 再运行 `go test ./test -run TestWASAPISilent -count=1 -v`，可用静音 PCM 验证真实设备播放和切换。
 
+共享模式在所有播放器都暂停、停止或结束，且最后一帧有效 PCM 已呈现后，等待 250 ms 再挂起设备流。挂起期间保留设备和时钟，每秒检查一次设备状态；播放或定位会唤醒输出。独占模式不挂起。共享输出为未呈现数据预留 125 ms（至少 4096 帧），不改变播放器的解码缓冲配置。
+
+需要最短共享周期时可显式选择 `wasapi.OpenLowLatency(id)`（Windows 10 或更高版本）。它使用 `IAudioClient3` 请求端点支持的最短周期，启动成功后可读 `Info().PeriodFrames`。设备不支持时启动报错，不自动降级。周期可能与普通模式相同，也可能让同一端点的其他应用增加 CPU 消耗；默认仍建议 `Open`。设置 `VELSONIC_WASAPI_TEST=1 VELSONIC_WASAPI_LOW_LATENCY=1` 后运行 `go test ./test -run '^$' -bench 'SharedStart/(native|low)$' -benchtime=10x` 对照测量。
+
 若应用始终使用固定的双声道混音格式，可用 `wasapi.OpenStereo("", 48000)` 跳过端点格式探测，按 `FL FR` 打开共享输出。此时设备错误在 `NewEngine` 返回，实际端点格式可能由 Windows 转换。需要按系统混音格式处理时仍用 `Open`。建议让同一 `Engine` 跨曲目运行，避免每次切歌重新打开设备。
 
 若希望设备初始化与首曲预缓冲并行，用 `velsonic.NewEngineAsync(device)` 替换 `NewEngine`。成功返回后立即注册播放器并调用 `Play`，随后检查 `engine.WaitStarted()`。它只确认设备启动，不表示声音已经呈现。启动失败时引擎自动关闭，应用仍需提供可中断音源。`Close` 会等待设备启动调用退出；普通接入仍推荐同步的 `NewEngine`。
