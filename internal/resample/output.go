@@ -198,10 +198,22 @@ func (d *Output) next() error {
 	d.pending = d.frame
 	return nil
 }
-func (d *Output) Read(p []float32) (int, error) {
+
+// InputFrames counts complete frames fetched, including filter lookahead.
+func (d *Output) InputFrames() int64 { return d.filled }
+
+func (d *Output) Read(p []float32) (int, error) { return d.read(p, false) }
+
+// ReadBlock publishes available audio before a potentially blocking refill.
+func (d *Output) ReadBlock(p []float32) (int, error) { return d.read(p, true) }
+
+func (d *Output) read(p []float32, short bool) (int, error) {
 	n := 0
 	for n < len(p) {
 		if len(d.pending) == 0 {
+			if short && n > 0 && d.terminal == nil && d.filled <= d.center+int64(d.radius) {
+				break
+			}
 			if e := d.next(); e != nil {
 				return n, e
 			}
@@ -209,6 +221,11 @@ func (d *Output) Read(p []float32) (int, error) {
 		m := copy(p[n:], d.pending)
 		n += m
 		d.pending = d.pending[m:]
+	}
+	// Do not wait for ring space for an extra read just to publish an
+	// already known terminal result when the last block fit exactly.
+	if short && len(d.pending) == 0 && d.center >= d.filled {
+		return n, d.terminal
 	}
 	return n, nil
 }

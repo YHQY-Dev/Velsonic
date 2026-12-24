@@ -12,7 +12,7 @@ import (
 
 // New uses the original rate when rate is zero. For unknown layouts the
 // caller must verify that channel order is consistent across the inputs.
-func New(tracks []pcm.Source, rate int, matrix [][]float64, gain float64) (pcm.Source, error) {
+func New(tracks []pcm.Source, rate int, matrix [][]float64, gain float64) (*resample.Output, error) {
 	if len(tracks) == 0 || tracks[0] == nil {
 		return nil, pcm.ErrFormat
 	}
@@ -54,6 +54,9 @@ func (a *album) Info() pcm.Format { return a.format }
 func (a *album) Read(p []float32) (int, error) {
 	for len(a.tracks) > 0 {
 		n, e := a.tracks[0].Read(p)
+		if n < 0 || n > len(p) {
+			return 0, io.ErrShortBuffer
+		}
 		a.partial = (a.partial + n) % a.format.Channels
 		if e != io.EOF {
 			return n, e
@@ -63,6 +66,9 @@ func (a *album) Read(p []float32) (int, error) {
 		}
 		a.tracks[0] = nil
 		a.tracks = a.tracks[1:]
+		if len(a.tracks) == 0 {
+			return n, io.EOF
+		}
 		if n > 0 {
 			return n, nil
 		}
