@@ -28,7 +28,9 @@ type Engine struct {
 	shutdownRequest chan error
 	err             error
 	limiter         atomic.Pointer[limiterSettings]
+	wake            chan struct{}
 	// Output thread only.
+	audioEnd             int64
 	solo                 bool
 	tick                 uint64
 	envelope             float64
@@ -73,7 +75,7 @@ func newEngine(d Device) (*Engine, error) {
 	e := &Engine{
 		device: d, format: f, limit: q, envelope: 1,
 		scratch: make([]float32, q*f.Channels),
-		started: make(chan struct{}), done: make(chan struct{}), shutdownRequest: make(chan error, 1),
+		wake:    make(chan struct{}, 1), started: make(chan struct{}), done: make(chan struct{}), shutdownRequest: make(chan error, 1),
 	}
 	e.active.Store(&roster{})
 	return e, nil
@@ -81,6 +83,11 @@ func newEngine(d Device) (*Engine, error) {
 
 func (e *Engine) start() {
 	defer close(e.started)
+	if d, ok := e.device.(interface {
+		SetIdleMonitor(func() bool, <-chan struct{})
+	}); ok {
+		d.SetIdleMonitor(e.idle, e.wake)
+	}
 	if err := e.device.Start(e.output, e.fail); err != nil {
 		// A concurrent Close must not hide a failed Start.
 		e.finish(err)
@@ -138,6 +145,28 @@ func (e *Engine) output(dst []float32, presented int64) error {
 	e.limitMix(dst)
 	e.submitted += int64(frames)
 	return nil
+}
+
+// idle runs on the output thread between callbacks. Keep the last actual
+// PCM boundary even if a player was removed before its tail was heard.
+func (e *Engine) idle() bool {
+	if e.presented < e.audioEnd {
+		return false
+	}
+	for _, p := range e.active.Load().players {
+		op := p.current.Load()
+		if op != nil && !op.ended.Load() && (p.gate.Load() == nil || !op.activated) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Engine) resume() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
 }
 
 // Format returns the immutable logical output format, including the channel

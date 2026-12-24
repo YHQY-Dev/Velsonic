@@ -34,6 +34,8 @@ type Device struct {
 	wave            wave
 	exclusive       bool
 	lowLatency      bool
+	idle            func() bool
+	wake            <-chan struct{}
 	options         ExclusiveOptions
 	format          v.Format
 	id              string
@@ -91,6 +93,16 @@ func (d *Device) QueueFrames() int {
 		return max(4096, d.format.SampleRate/4)
 	}
 	return max(4096, d.format.SampleRate/8)
+}
+
+// SetIdleMonitor is an optional Engine hook installed before Start. Only
+// the serial rendering thread checks idle; control operations signal wake.
+func (d *Device) SetIdleMonitor(idle func() bool, wake <-chan struct{}) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.started && !d.closed && !d.exclusive && wake != nil {
+		d.idle, d.wake = idle, wake
+	}
 }
 
 // Info returns the last successfully started endpoint, or zero before Start.

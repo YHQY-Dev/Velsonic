@@ -18,7 +18,7 @@ import (
 // Count callbacks separately from audible progress. Only the serial device
 // thread writes these counters; the test reads them after Close joins it.
 type measuredDevice struct {
-	v.Device
+	*wasapi.Device
 	calls int64
 	first time.Time
 }

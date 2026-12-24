@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v "github.com/YHQY-Dev/velsonic"
+	"github.com/YHQY-Dev/velsonic/manual"
 )
 
 // The cursor deliberately has no lock: racing Read and SeekFrame is a bug.
@@ -23,7 +24,10 @@ func (s *continuous) Read(b []float32) (int, error) {
 }
 
 func TestControlDuringOutput(t *testing.T) {
-	e, d := engine(t, stereo, 64)
+	d := &monitored{Device: manual.New(stereo, 64)}
+	e, err := v.NewEngine(d)
+	check(t, err)
+	defer e.Close()
 	p := play(t, e, &continuous{}, v.Options{BufferFrames: 47, PrebufferFrames: 8})
 	ready(t, p)
 	done := make(chan struct{})
@@ -45,6 +49,7 @@ func TestControlDuringOutput(t *testing.T) {
 				t.Error(err)
 				return
 			}
+			d.idle()
 			runtime.Gosched()
 		}
 	}()

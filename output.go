@@ -53,6 +53,7 @@ func (p *Player) mix(dst []float32, submitted, presented int64, token *pauseToke
 			p.timeline.Submit(submitted, op.base, op.offset, s.Fetched(), n)
 			op.offset += int64(n)
 			p.tail = submitted + int64(n)
+			p.engine.audioEnd = max(p.engine.audioEnd, p.tail)
 			if op.reset.Swap(false) || recovering {
 				initial := volume
 				if p.fade {

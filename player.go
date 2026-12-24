@@ -59,6 +59,7 @@ func (p *Player) start(base int64, seek func() error) {
 	op := &operation{stream: p.cfg.Start(seek), base: base, previous: p.tail}
 	op.reset.Store(true)
 	p.current.Store(op)
+	p.engine.resume()
 	p.notify()
 }
 
@@ -76,6 +77,7 @@ func (p *Player) Play() error {
 	} else if p.gate.Load() != nil {
 		op.reset.Store(true)
 		p.gate.Store(nil)
+		p.engine.resume()
 		p.notify()
 	}
 	return nil

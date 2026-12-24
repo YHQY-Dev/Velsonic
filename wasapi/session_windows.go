@@ -48,7 +48,7 @@ func (d *Device) prepare(id string, q *queue, out outputFunc) (*session, error) 
 			if err != nil {
 				return err
 			}
-			return s.renderLoop(q, out, d.wave.rate, a.stop)
+			return s.renderLoop(q, out, d, a.stop)
 		})
 		if !prepared {
 			ready <- err
@@ -69,8 +69,10 @@ func (a *session) begin() error {
 	}
 	return err
 }
-func (s *stream) renderLoop(q *queue, out outputFunc, rate uint32, stop <-chan struct{}) error {
+func (s *stream) renderLoop(q *queue, out outputFunc, d *Device, stop <-chan struct{}) error {
+	rate := d.wave.rate
 	last := time.Now()
+	var since time.Time
 	for {
 		select {
 		case <-stop:
@@ -103,5 +105,23 @@ func (s *stream) renderLoop(q *queue, out outputFunc, rate uint32, stop <-chan s
 		if err := s.write(q, out); err != nil {
 			return err
 		}
+		if d.idle == nil || !d.idle() {
+			since = time.Time{}
+			continue
+		}
+		if since.IsZero() {
+			since = time.Now()
+			continue
+		}
+		if time.Since(since) < 250*time.Millisecond {
+			continue
+		}
+		if err := s.park(q, out, d, stop); err != nil {
+			return err
+		}
+		if !s.running {
+			return nil
+		}
+		last, since = time.Now(), time.Time{}
 	}
 }
