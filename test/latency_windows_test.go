@@ -91,27 +91,71 @@ func TestFixedStereoHandoff(t *testing.T) {
 	}
 }
 
+// Reuse a running endpoint, as for a track change. Report Play separately
+// from preparation; the prebuffered case is not a cold start.
+func BenchmarkSharedReuse(b *testing.B) {
+	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
+		b.Skip("requires a Windows render device")
+	}
+	for _, mode := range []string{"new-player", "prepared"} {
+		b.Run(mode, func(b *testing.B) {
+			d, err := wasapi.Open("")
+			check(b, err)
+			e, err := v.NewEngine(d)
+			check(b, err)
+			defer e.Close()
+			f := e.Format()
+			f.SampleRate = 44100
+			f.TotalFrames = 44100
+			var first, prepare time.Duration
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				begin := time.Now()
+				p, err := e.NewPlayer(&silentSource{f, 44100 * f.Channels}, v.Options{})
+				check(b, err)
+				if mode == "prepared" {
+					check(b, p.Prepare())
+					ready(b, p)
+				}
+				start := time.Now()
+				prepare += start.Sub(begin)
+				check(b, p.Play())
+				for p.Status().Position == 0 {
+					if time.Since(start) > 3*time.Second {
+						b.Fatal(p.Status())
+					}
+					time.Sleep(time.Millisecond)
+				}
+				first += time.Since(start)
+				check(b, p.Stop())
+			}
+			b.ReportMetric(float64(first)/1e6/float64(b.N), "ms/first-position")
+			b.ReportMetric(float64(prepare)/1e6/float64(b.N), "ms/prepare")
+		})
+	}
+}
+
 // Compare in separate processes with -benchtime=1x for cold-start timings.
 // First observed presentation is not a measurement of acoustic latency.
 func BenchmarkSharedStart(b *testing.B) {
 	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
 		b.Skip("requires a Windows render device")
 	}
-	for _, mode := range []string{"probe", "stereo", "parallel"} {
+	for _, mode := range []string{"probe", "stereo", "parallel", "native"} {
 		b.Run(mode, func(b *testing.B) {
 			var open, first time.Duration
 			for i := 0; i < b.N; i++ {
 				start := time.Now()
 				var d *wasapi.Device
 				var err error
-				if mode == "probe" {
+				if mode == "probe" || mode == "native" {
 					d, err = wasapi.Open("")
 				} else {
 					d, err = wasapi.OpenStereo("", 48000)
 				}
 				check(b, err)
 				create := v.NewEngine
-				if mode == "parallel" {
+				if mode == "parallel" || mode == "native" {
 					create = v.NewEngineAsync
 				}
 				e, err := create(d)

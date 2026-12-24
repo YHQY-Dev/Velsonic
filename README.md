@@ -122,6 +122,7 @@ defer engine.Close()
 
 ## 播放与进度
 
+- `BufferFrames` 以输出帧计，默认预留 100 ms。单个已知时长的短音源可少分配，但不低于指定预缓冲量，实际结束只认读取结果。持续播放按剩余空间分批补充，最长批次为 50 ms；需要频繁取数的小缓冲仍按实际容量和水位缩短批次。
 - `NewEngine(device)` 启动设备，`engine.NewPlayer(source, options)` 创建播放器。`Play` 异步预缓冲或恢复，`Pause` 停止提交新帧，`Stop` 永久注销该播放器。暂停或停止不会清空其他播放器共享的设备队列。
 - `Status().Position` 只跟随实际呈现的有效音频。静音样本计时，欠载补零不计时。`Changes()` 合并状态通知，收到后读取 `Status()`；异步处理时核对 `Generation`，只在当前操作进入 `Ended` 时自动切歌。
 - 单音源实现 `Seeker` 时可用 `SeekFrame`。返回 `nil` 只表示已受理；调用会先中断并等待上一轮工作线程退出，实际定位异步执行。从 `Idle` 定位也会启动播放。定位重建处理管线，保留暂停状态；旧音频呈现完毕且定位成功后才显示新位置。定位失败不从未知位置恢复。
@@ -143,7 +144,11 @@ defer engine.Close()
 
 ## 开发验证
 
-Windows 共享输出长测：设置 `VELSONIC_WASAPI_SOAK=1h`，运行 `go test ./test -run '^TestSharedSoak$' -timeout=65m -count=1 -v`。用静音 PCM 检查呈现进度、欠载和堆内存变化。时长可设置为 10 秒至 24 小时，测试超时须相应延长。
+Windows 共享输出测试（静音 PCM，单独运行）：
+
+- `VELSONIC_WASAPI_PROFILE=60s go test ./test -run '^TestPlaybackProfile$' -count=1 -v`：记录格式探测、设备启动、首次回调、首次呈现进度和进程 CPU 消耗。加 `VELSONIC_WASAPI_PAUSED=1` 测暂停。相隔超过 1 ms 的读取计为新批次，不等同于线程唤醒次数。用独立进程交替测量，不要同时开 CPU 采样。
+- `VELSONIC_WASAPI_LIFETIME=1 go test ./test -run '^TestSharedLifetime$' -count=1 -v`：重复打开、观察默认端点并关闭，检查句柄和 goroutine 是否持续增长。
+- `VELSONIC_WASAPI_SOAK=2h go test ./test -run '^TestSharedSoak$' -timeout=125m -count=1 -v`：检查呈现进度、欠载和资源趋势。可设为 10 秒至 24 小时，超时须相应延长。
 
 核心模块从 Go 1.22 起可用。默认测试不打开声卡，生产构建无需 CGO。
 

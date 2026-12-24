@@ -35,7 +35,8 @@ func TestSharedSoak(t *testing.T) {
 	p := play(t, e, &silentSource{f, int(f.TotalFrames) * 2}, v.Options{Quality: v.High})
 	check(t, e.WaitStarted())
 	var last int64
-	var before, after runtime.MemStats
+	var before, after resources
+	nextReport := start.Add(5 * time.Minute)
 	tick := time.NewTicker(250 * time.Millisecond)
 	defer tick.Stop()
 	progress := start
@@ -50,7 +51,12 @@ func TestSharedSoak(t *testing.T) {
 		}
 		if last == 0 && st.Position > 0 {
 			runtime.GC()
-			runtime.ReadMemStats(&before)
+			before = snapshot(t)
+		}
+		if !time.Now().Before(nextReport) {
+			now := snapshot(t)
+			t.Logf("elapsed=%s position=%d underruns=%d heap=%d handles=%d goroutines=%d", time.Since(start), st.Position, st.Underruns, now.heap, now.handles, now.goroutines)
+			nextReport = time.Now().Add(5 * time.Minute)
 		}
 		last = st.Position
 		if st.State == v.Ended {
@@ -62,9 +68,9 @@ func TestSharedSoak(t *testing.T) {
 	}
 	elapsed := time.Since(start)
 	runtime.GC()
-	runtime.ReadMemStats(&after)
+	after = snapshot(t)
 	st := p.Status()
-	t.Logf("frames=%d elapsed=%s underruns=%d heap=%d->%d allocated=%d goroutines=%d", last, elapsed, st.Underruns, before.HeapAlloc, after.HeapAlloc, after.TotalAlloc-before.TotalAlloc, runtime.NumGoroutine())
+	t.Logf("frames=%d elapsed=%s underruns=%d heap=%d->%d allocated=%d goroutines=%d->%d handles=%d->%d", last, elapsed, st.Underruns, before.heap, after.heap, after.alloc-before.alloc, before.goroutines, after.goroutines, before.handles, after.handles)
 	if last != f.TotalFrames || st.Underruns != 0 || elapsed < duration-duration/100 {
 		t.Fatal(st)
 	}
