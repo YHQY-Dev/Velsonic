@@ -8,11 +8,13 @@ import (
 	"sync/atomic"
 
 	"github.com/YHQY-Dev/velsonic/internal/buffer"
+	"github.com/YHQY-Dev/velsonic/internal/dsp"
 	"github.com/YHQY-Dev/velsonic/internal/pcm"
 	"github.com/YHQY-Dev/velsonic/internal/render"
 )
 
 type Config struct {
+	EQ                                  dsp.Plan
 	Sources                             []pcm.Source
 	Rate, Channels, Capacity, Prebuffer int
 	Matrix                              [][]float64
@@ -99,6 +101,7 @@ func (s *Stream) pump(ctx context.Context, group *sync.WaitGroup) error {
 	if err != nil {
 		return err
 	}
+	eq := c.EQ.New(c.Channels)
 	buf := make([]float32, min(256, c.Capacity)*c.Channels)
 	for ctx.Err() == nil {
 		room := s.ring.Writable()
@@ -113,6 +116,7 @@ func (s *Stream) pump(ctx context.Context, group *sync.WaitGroup) error {
 		n, err := out.ReadBlock(buf[:min(len(buf), room*c.Channels)])
 		if n > 0 {
 			s.fetched.Store(out.InputFrames())
+			eq.Process(buf[:n])
 			s.ring.Write(buf[:n])
 			if !s.ready.Load() && c.Capacity-s.ring.Writable() >= c.Prebuffer {
 				s.ready.Store(true)

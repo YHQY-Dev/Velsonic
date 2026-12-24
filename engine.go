@@ -28,7 +28,9 @@ type Engine struct {
 	done            chan struct{}
 	shutdownRequest chan error
 	err             error
+	limiter         atomic.Pointer[limiterSettings]
 	// Output thread only.
+	envelope             float64
 	submitted, presented int64
 	scratch              []float32
 }
@@ -43,7 +45,7 @@ func NewEngine(d Device) (*Engine, error) {
 		return nil, ErrFormat
 	}
 	e := &Engine{
-		device: d, format: f, limit: q,
+		device: d, format: f, limit: q, envelope: 1,
 		scratch: make([]float32, q*f.Channels),
 		done:    make(chan struct{}), shutdownRequest: make(chan error, 1),
 	}
@@ -81,6 +83,7 @@ func (e *Engine) output(dst []float32, presented int64) error {
 	for _, p := range e.active.Load().players {
 		p.mix(dst, e.scratch[:len(dst)], e.submitted, presented)
 	}
+	e.limitMix(dst)
 	e.submitted += int64(frames)
 	return nil
 }

@@ -3,6 +3,7 @@ package velsonic
 import (
 	"slices"
 
+	"github.com/YHQY-Dev/velsonic/internal/dsp"
 	"github.com/YHQY-Dev/velsonic/internal/mixer"
 	"github.com/YHQY-Dev/velsonic/internal/worker"
 )
@@ -17,6 +18,8 @@ type Options struct {
 	// requires identical channel counts and ordered layout descriptions.
 	Matrix     [][]float64
 	ReplayGain ReplayGain
+	// Equalizer applies up to 32 peaking bands after resampling.
+	Equalizer []EQBand
 	// Zero selects a 100 ms ring and a quarter-ring initial/recovery waterline.
 	BufferFrames, PrebufferFrames int
 	// Volume changes ramp over 5 ms by default. FadeIn also ramps on start,
@@ -56,6 +59,10 @@ func configure(src Source, opt Options, device Format) (worker.Config, Format, e
 		c.Matrix[i] = slices.Clone(row)
 	}
 	c.Rate, c.Channels = device.SampleRate, device.Channels
+	c.EQ, err = dsp.Compile(c.Rate, opt.Equalizer)
+	if err != nil {
+		return c, f, err
+	}
 	c.Capacity, c.Prebuffer = opt.BufferFrames, opt.PrebufferFrames
 	if c.Capacity == 0 {
 		c.Capacity = max(1, c.Rate/10)
