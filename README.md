@@ -2,11 +2,12 @@
 
 Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码后的 PCM 渲染到音频设备。它不依赖 CGO、特定解码器或 UI 框架。
 
-**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，附带可手动推进的模拟设备，尚未接入原生声卡。
+**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，支持 Windows amd64 / arm64 的 WASAPI 共享模式，也可用模拟设备进行跨平台测试。
 
 ## 功能
 
 - `velsonic`：一个 `Engine` 管理一条设备时间线。多个 `Player` 独立读取、预缓冲、重采样和应用声道矩阵及 ReplayGain，输出端只混合已就绪的帧。支持暂停、恢复、停止、平滑音量调节和可选的帧级定位。
+- `velsonic/wasapi`：枚举输出设备，以事件驱动方式提交音频，通过 `IAudioClock` 和队列余量跟踪呈现进度，支持跟随默认设备或指定端点。
 - `velsonic/manual`：用 `Pull` 提交混音结果，用 `Advance` 单独推进已呈现帧数。无需声卡或定时器，可模拟输出延迟和设备故障。
 - `velsonic/analysis`：计算综合响度和波形包络，无需创建播放器或打开设备。
 
@@ -19,6 +20,25 @@ Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码
 | 应用（如 Velodya） | 打开和释放输入，管理网络、缓存、播放队列、用户偏好与界面，决定播放哪一首 |
 
 应用负责将解码器接入 `Source`。Velsonic 借用音源，不关闭底层文件。阻塞输入须提供 `Options.Interrupt`，同时唤醒读取、定位和预读，并保持取消状态直到引擎调用返回的释放函数。`Player.Stop` 或 `Engine.Close` 返回后，应用才能复用或释放游标。
+
+## Windows 输出
+
+```go
+device, err := wasapi.Open("") // 跟随系统默认多媒体输出
+if err != nil {
+    return err
+}
+engine, err := velsonic.NewEngine(device)
+if err != nil {
+    return err
+}
+defer engine.Close()
+```
+
+- `wasapi.Devices()` 返回当前活动输出端点。用 `device.Switch(id)` 切到指定端点，`device.Switch("")` 恢复跟随默认设备。默认端点每 500 ms 检查一次，不修改系统设置。
+- `device.Format()` 在引擎生命周期内固定。音源声道数或布局与其不同时须提供 `Options.Matrix`。切换后的设备格式差异由 Windows 共享模式转换。`device.Info()` 报告最近启动的端点、缓冲帧数、驱动延迟和 MMCSS 状态。
+- 设备失效时保留尚未确认呈现的帧，按原选择策略重连，约 5 秒仍未恢复则结束引擎并通过 `Engine.Close()` 返回错误。指定端点不会自动改播到其他声卡。切换或断开可能短暂停顿；若末次时钟不可读，少量音频可能重复。
+- 默认测试不打开声卡。在 Windows 上设置 `VELSONIC_WASAPI_TEST=1` 再运行 `go test ./test -run TestWASAPISilent -count=1 -v`，可用静音 PCM 验证真实设备播放和切换。
 
 ## 播放与进度
 
