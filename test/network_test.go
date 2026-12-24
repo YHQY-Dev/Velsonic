@@ -1,6 +1,7 @@
 package velsonic_test
 
 import (
+	"errors"
 	"io"
 	"net"
 	"testing"
@@ -67,6 +68,49 @@ func TestSeekBlockedRangesAndChain(t *testing.T) {
 	check(t, d.Advance(2))
 	if block != [4]float32{1, 2, 3, 4} || p.Status().Position != 65 || next.Status().State != v.Ended {
 		t.Fatal(block, p.Status(), next.Status())
+	}
+}
+
+// A timed-out half frame must not trigger a handoff or contaminate a retry.
+func TestRangeTimeoutAndRetry(t *testing.T) {
+	e, d := engine(t, stereo, 4)
+	reader, writer := net.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	s := &rangeSource{&pipeSource{reader, make(chan struct{}, 1)}}
+	p := play(t, e, s, v.Options{Interrupt: s.interrupt, PrebufferFrames: 1})
+	defer p.Stop()
+	next := prepared(t, e, 3, 4)
+	check(t, p.Chain(next))
+	check(t, writer.SetWriteDeadline(time.Now().Add(5*time.Second)))
+	await(t, s.reading)
+	_, err := writer.Write([]byte{99})
+	check(t, err)
+	await(t, s.reading)
+	check(t, reader.SetReadDeadline(time.Now().Add(-time.Second)))
+	loaded(t, p)
+	var block [4]float32
+	check(t, d.Pull(block[:]))
+	check(t, d.Advance(2))
+	st := p.Status()
+	var timeout net.Error
+	if st.State != v.Failed || !errors.Is(st.Err, v.ErrSource) || !errors.As(st.Err, &timeout) || !timeout.Timeout() {
+		t.Fatal(st)
+	}
+	if block != [4]float32{} || next.Status().Position != 0 {
+		t.Fatal(block, next.Status())
+	}
+	check(t, reader.SetReadDeadline(time.Time{}))
+	check(t, p.SeekFrame(42))
+	await(t, s.reading)
+	_, err = writer.Write([]byte{7, 8})
+	check(t, err)
+	check(t, writer.Close())
+	loaded(t, p)
+	check(t, d.Pull(block[:]))
+	check(t, d.Advance(2))
+	if block != [4]float32{7, 8} || p.Status().State != v.Ended || p.Status().Position != 43 {
+		t.Fatal(block, p.Status())
 	}
 }
 
