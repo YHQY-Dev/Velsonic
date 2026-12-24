@@ -27,6 +27,34 @@ func (s *silentSource) Read(p []float32) (int, error) {
 	}
 	return n, nil
 }
+
+// Exclusive acquisition can interrupt other applications. Never opt into it
+// via the shared-mode test switch.
+func TestWASAPIExclusiveSilent(t *testing.T) {
+	if os.Getenv("VELSONIC_WASAPI_EXCLUSIVE_TEST") != "1" {
+		t.Skip("requires permission to take exclusive control of a render endpoint")
+	}
+	d, err := wasapi.OpenExclusive(os.Getenv("VELSONIC_WASAPI_ENDPOINT"), wasapi.ExclusiveOptions{SampleRate: 48000, ChannelMask: 3, Encoding: wasapi.PCM16})
+	check(t, err)
+	e, err := v.NewEngine(d)
+	check(t, err)
+	defer e.Close()
+	info := d.Info()
+	if !info.Exclusive || info.Encoding != wasapi.PCM16 || info.BufferFrames <= 0 {
+		t.Fatal(info)
+	}
+	f := d.Format()
+	f.TotalFrames = 24000
+	p := play(t, e, &silentSource{f, 48000}, v.Options{})
+	start := time.Now()
+	st := wait(t, p, func(s v.Status) bool { return s.State == v.Ended || s.Err != nil })
+	check(t, st.Err)
+	if st.Position != f.TotalFrames || time.Since(start) < 400*time.Millisecond {
+		t.Fatal(st)
+	}
+	check(t, e.Close())
+}
+
 func TestWASAPISilent(t *testing.T) {
 	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
 		t.Skip("requires a Windows render device")
