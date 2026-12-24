@@ -2,7 +2,9 @@
 
 Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码后的 PCM 渲染到音频设备。它不依赖 CGO、特定解码器或 UI 框架。
 
-**优先支持 Windows，公共 API 尚未冻结。** 使用 `go get github.com/YHQY-Dev/velsonic@v0.2.0` 安装核心模块。由 v0.1.0 升级时，如需保留原有重采样滤波特性，请显式设置 `Quality: velsonic.High`。
+**优先支持 Windows，公共 API 尚未冻结。** 使用 `go get github.com/YHQY-Dev/velsonic@v0.3.0` 安装核心模块。由 v0.1.0 升级时，如需保留原有重采样滤波特性，请显式设置 `Quality: velsonic.High`。
+
+v0.3.0 新增 `NewEngineAsync` 和 `WaitStarted`。`Balanced` 升采样从 v0.2.0 的四点三次插值改为八点 Lanczos-4，输出样本会有变化。
 
 播放引擎通过 `Device` 接入输出端，支持 Windows 的 WASAPI 共享与独占模式。可选的 `native` 模块提供实验性的 Linux ALSA 和 macOS Audio Queue 输出。以上后端面向 amd64 / arm64，跨平台测试可使用模拟设备。
 
@@ -72,6 +74,8 @@ defer engine.Close()
 
 若应用始终使用固定的双声道混音格式，可用 `wasapi.OpenStereo("", 48000)` 跳过端点格式探测，按 `FL FR` 打开共享输出。此时设备错误在 `NewEngine` 返回，实际端点格式可能由 Windows 转换。需要按系统混音格式处理时仍用 `Open`。建议让同一 `Engine` 跨曲目运行，避免每次切歌重新打开设备。
 
+若希望设备初始化与首曲预缓冲并行，用 `velsonic.NewEngineAsync(device)` 替换 `NewEngine`。成功返回后立即注册播放器并调用 `Play`，随后检查 `engine.WaitStarted()`。它只确认设备启动，不表示声音已经呈现。启动失败时引擎自动关闭，应用仍需提供可中断音源。`Close` 会等待设备启动调用退出；普通接入仍推荐同步的 `NewEngine`。
+
 ### 独占模式
 
 用以下调用替代 `wasapi.Open("")`。`OpenExclusive` 仅探测格式；`NewEngine` 才申请独占，可能影响其他应用的声音。使用完毕调用 `Engine.Close()` 释放设备。
@@ -89,7 +93,7 @@ device, err := wasapi.OpenExclusive("", wasapi.ExclusiveOptions{
 
 ## Linux 与 macOS 输出
 
-`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块（未随核心 v0.2.0 发布），要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
+`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块（未随核心 v0.3.0 发布），要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
 
 ```go
 // import "github.com/YHQY-Dev/velsonic/native"
@@ -109,8 +113,8 @@ defer engine.Close()
 
 `Options.Quality` 只影响采样率转换。同采样率绕过滤波器，不影响声道矩阵、增益等处理。定位后复用缓冲内存和只读系数，不复用上一段的样本、相位或均衡器状态。
 
-- `velsonic.Balanced`（零值）：升采样使用四点三次插值，降采样使用较短的 Kaiser 窗 sinc。优先降低计算量，升采样时高频有衰减和镜像。
-- `velsonic.High`：双向使用 v0.1.0 的 Blackman 窗 sinc。希望保持原有滤波特性时显式选择此档。44.1 → 48 kHz 的 18 kHz 单频测试中，Balanced 和 High 的基频增益分别约为 −3.10 dB 和 −0.00002 dB；这是单个测点，不代表整个频带。
+- `velsonic.Balanced`（零值）：升采样使用八点 Lanczos-4，降采样使用较短的 Kaiser 窗 sinc。优先降低计算量，升采样时高频有衰减和镜像。
+- `velsonic.High`：双向使用 v0.1.0 的 Blackman 窗 sinc。希望保持原有滤波特性时显式选择此档。44.1 → 48 kHz 的 18 kHz 单频测试中，Balanced 和 High 的基频增益分别约为 −1.18 dB 和 −0.00002 dB；这是单个测点，不代表整个频带。
 
 - `Options.Equalizer` 接收最多 32 个 `EQBand{Frequency, Q, GainDB}`，中心频率以 Hz 为单位，低于设备采样率的一半。工作线程在重采样后处理，跨轨保留滤波历史，定位时重置。
 - `engine.SetLimiter(velsonic.Limiter{Ceiling: 0.95, Release: 100*time.Millisecond})` 在混音后按帧联动各声道限制样本峰值，不引入前瞻延迟，也不估算真峰值。传入 `velsonic.Limiter{}` 关闭。均衡和限幅默认都关闭。
@@ -138,6 +142,8 @@ defer engine.Close()
 - 先消费有效数据，再处理同次返回的错误。半帧可跨读取补齐，不能跨音源拼接。正常 EOF 后须等有效音频呈现完毕才算自然结束；停止、取消和失败不触发自动切歌。
 
 ## 开发验证
+
+Windows 共享输出长测：设置 `VELSONIC_WASAPI_SOAK=1h`，运行 `go test ./test -run '^TestSharedSoak$' -timeout=65m -count=1 -v`。用静音 PCM 检查呈现进度、欠载和堆内存变化。时长可设置为 10 秒至 24 小时，测试超时须相应延长。
 
 核心模块从 Go 1.22 起可用。默认测试不打开声卡，生产构建无需 CGO。
 
