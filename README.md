@@ -2,7 +2,7 @@
 
 Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码后的 PCM 渲染到音频设备。它不依赖 CGO、特定解码器或 UI 框架。
 
-**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，支持 Windows amd64 / arm64 的 WASAPI 共享与独占模式，也可用模拟设备进行跨平台测试。
+**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，支持 Windows 的 WASAPI 共享与独占模式。可选的 `native` 模块提供实验性的 Linux ALSA 和 macOS Audio Queue 输出。以上后端面向 amd64 / arm64，跨平台测试可使用模拟设备。
 
 ## 功能
 
@@ -55,6 +55,24 @@ device, err := wasapi.OpenExclusive("", wasapi.ExclusiveOptions{
 - 不自动切换编码或退回共享模式。可用 `errors.Is` 区分 `wasapi.ErrUnsupported`、`wasapi.ErrBusy`、`wasapi.ErrExclusiveDisabled`。引擎内部始终是 `float32`，整数输出在末端舍入、饱和，不保证逐位无损。
 - 共享测试开关只额外探测独占格式。确认可以临时占用声卡后，设置 `VELSONIC_WASAPI_EXCLUSIVE_TEST=1`，运行 `go test ./test -run TestWASAPIExclusiveSilent -count=1 -v`。可通过 `VELSONIC_WASAPI_ENDPOINT` 指定端点。
 
+## Linux 与 macOS 输出
+
+`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块，要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
+
+```go
+// import "github.com/YHQY-Dev/velsonic/native"
+device, err := native.Open("", 48000)
+if err != nil { return err }
+engine, err := velsonic.NewEngine(device)
+if err != nil { return err }
+defer engine.Close()
+```
+
+- `Open` 校验参数，`NewEngine` 才实际打开设备。输出为交错 float32 双声道，采样率为 8000–192000 Hz，系统可转换到硬件采样率。
+- Linux 需要 `libasound.so.2`，空名选择 `default`，也可以指定 ALSA PCM 名。按已写帧数减播放延迟计算进度，短写时保留未提交的样本。
+- macOS 仅支持默认输出（空名）。根据 Audio Queue 时间戳推进进度，缓冲区回收只表示可以再次写入。
+- 暂不提供运行中切换或自动重连。设备报错、时钟中断或连续 3 秒无进展时，应用应检查引擎错误并重新打开设备，不应当作自然结束。
+
 ## 音频处理与分析
 
 - `Options.Equalizer` 接收最多 32 个 `EQBand{Frequency, Q, GainDB}`，中心频率以 Hz 为单位，低于设备采样率的一半。工作线程在重采样后处理，跨轨保留滤波历史，定位时重置。
@@ -76,14 +94,17 @@ device, err := wasapi.OpenExclusive("", wasapi.ExclusiveOptions{
 
 ## 开发验证
 
-Go 1.22 起可用。默认测试不打开声卡，生产构建无需 CGO。
+核心模块从 Go 1.22 起可用。默认测试不打开声卡，生产构建无需 CGO。
 
 ```sh
 go vet ./...
 go test -shuffle=on ./...
-go test -race -count=3 ./...  # 仅竞态检测需要 CGO 和受支持的 C 工具链
 go test -run='^$' -bench=. -benchmem ./...
 ```
+
+根目录的 `go test ./...` 不包含嵌套模块。在 `native/` 中单独运行 `go test ./...`。Linux 可设置 `VELSONIC_ALSA_NULL_TEST=1` 验证 libasound 的虚拟设备；Linux 或 macOS 设置 `VELSONIC_NATIVE_TEST=1` 会打开默认设备播放约半秒静音 PCM。
+
+Linux 和 macOS 的核心与 `native` 竞态测试由 GitHub Actions 在对应系统上原生执行，不交叉编译 Race 程序。Linux CI 使用 ALSA `null`，macOS CI 检查系统库符号并模拟队列时钟，两者都不验证物理声卡。
 
 [CI](.github/workflows/ci.yml) 在 Windows、Linux 和 macOS 上测试，另做 Windows ARM64 交叉构建。稳定性检查覆盖单核与多核并发控制、模拟一周的呈现时钟、定位换算和跨轨分块模糊测试。覆盖率与基准结果写入 Actions 任务摘要，不作为真机播放验证。
 
