@@ -31,6 +31,7 @@ type Stream struct {
 	once                        sync.Once
 	release                     func()
 	positioned, ready, finished atomic.Bool
+	terminal                    atomic.Bool // terminal read known, before final samples become visible
 	fetched                     atomic.Int64
 	err                         error // published by finished
 }
@@ -114,6 +115,9 @@ func (s *Stream) pump(ctx context.Context, group *sync.WaitGroup) error {
 			continue
 		}
 		n, err := out.ReadBlock(buf[:min(len(buf), room*c.Channels)])
+		if err != nil {
+			s.terminal.Store(true)
+		}
 		if n > 0 {
 			s.fetched.Store(out.InputFrames())
 			eq.Process(buf[:n])
@@ -143,6 +147,10 @@ func (s *Stream) Err() error {
 }
 func (s *Stream) Fetched() int64 { return s.fetched.Load() }
 
+// Exhausting suppresses false underruns during publication of a short tail.
+// Only Drained may be used to publish completion.
+func (s *Stream) Exhausting() bool { return s.terminal.Load() || s.Finished() }
+
 // Drained and Read are consumer-only. Observe completion before inspecting
 // occupancy, so the last publication cannot race an empty observation.
 func (s *Stream) Drained() bool { return s.Finished() && s.ring.Readable() == 0 }
@@ -151,7 +159,7 @@ func (s *Stream) Read(dst []float32, rebuffer bool) int {
 		return 0
 	}
 	n := s.ring.Read(dst)
-	if n > 0 && s.ring.Readable() <= s.cfg.Capacity/2 {
+	if n > 0 {
 		signal(s.wake)
 	}
 	return n

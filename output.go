@@ -43,7 +43,7 @@ func (p *Player) mix(dst, tmp []float32, submitted, presented int64) {
 			}
 			op.level.Add(dst, tmp[:n*ch], ch, volume, p.ramp)
 		}
-		starving := n < len(dst)/ch && !s.Drained()
+		starving := n < len(dst)/ch && !s.Exhausting()
 		if starving != recovering {
 			if starving {
 				p.underruns.Add(1)

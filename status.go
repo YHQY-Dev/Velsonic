@@ -2,6 +2,7 @@ package velsonic
 
 import "errors"
 
+// State describes a player, not the device. Only Ended signals natural EOF.
 type State uint8
 
 const (
@@ -20,21 +21,24 @@ const (
 // completion. Position is in input frames, cumulative across gapless tracks.
 type Status struct {
 	State      State
-	Generation uint64
-	Position   int64
-	Underruns  uint64
-	Ready      bool
-	InputDone  bool // Worker exited; buffered or submitted frames may remain.
+	Generation uint64 // Changes on initial Play, accepted seek, and Stop.
+	Position   int64  // Presented source frames, not prefetched samples.
+	Underruns  uint64 // Lifetime starvation episodes, not missing frames.
+	Ready      bool   // Initial prebuffer reached or worker finished.
+	InputDone  bool   // Worker exited; buffered or submitted frames may remain.
 	Err        error
 }
 
 // Changes coalesces state notifications. Read Status after each wake; slow
 // observers cannot stall the output callback. Stop closes the channel.
 func (p *Player) Changes() <-chan struct{} { return p.cfg.Notify }
+
+// Status returns the current generation and its latest observed progress.
+// Position may still reflect queued audio from before a successful seek.
 func (p *Player) Status() Status {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	st := Status{Generation: p.generation, Underruns: p.underruns.Load()}
+	st := Status{Generation: p.generation}
 	op := p.current.Load()
 	switch {
 	case p.stopped:
@@ -75,6 +79,8 @@ func (p *Player) Status() Status {
 			st.State = Playing
 		}
 	}
+	// Read after starved: the transition publishes its counter first.
+	st.Underruns = p.underruns.Load()
 	st.Position = p.position.Load()
 	return st
 }
