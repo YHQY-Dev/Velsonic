@@ -30,7 +30,8 @@ type Options struct {
 	ReplayGain ReplayGain
 	// Equalizer applies up to 32 peaking bands after resampling.
 	Equalizer []EQBand
-	// Zero selects a 100 ms ring and a quarter-ring initial/recovery waterline.
+	// BufferFrames bounds decoded PCM storage. Short single sources may
+	// reserve less. Zero selects 100 ms and a quarter-ring waterline.
 	BufferFrames, PrebufferFrames int
 	// Volume changes ramp over 5 ms by default. FadeIn also ramps on start,
 	// seek, resume and recovery. Set RampFrames to 1 for immediate changes.
@@ -86,6 +87,14 @@ func configure(src Source, opt Options, device Format) (worker.Config, Format, e
 	}
 	if c.Capacity < 1 || c.Capacity > maxFrames || c.Prebuffer < 1 || c.Prebuffer > c.Capacity || opt.RampFrames < 0 || opt.RampFrames > maxFrames {
 		return c, f, ErrFormat
+	}
+	// A known short clip need not reserve several seconds of device PCM.
+	// Keep the requested waterline, a normal streaming reserve for inaccurate
+	// metadata, and a spare frame for sources that report EOF separately.
+	// TotalFrames is only a sizing hint: the reader still decides EOF.
+	if len(c.Sources) == 1 && f.TotalFrames >= 0 && f.TotalFrames <= 8*maxFrames {
+		frames := (f.TotalFrames*int64(c.Rate) + int64(f.SampleRate-1)) / int64(f.SampleRate)
+		c.Capacity = min(c.Capacity, max(c.Prebuffer, c.Rate/10, int(frames)+1))
 	}
 	c.Interrupt = opt.Interrupt
 	return c, f, nil
