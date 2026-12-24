@@ -35,6 +35,7 @@ type Stream struct {
 	ring                        *buffer.Ring
 	cfg                         Config
 	wake, done                  chan struct{}
+	refill                      int // free frames required to wake a parked producer
 	cancel                      context.CancelFunc
 	once                        sync.Once
 	release                     func()
@@ -58,6 +59,9 @@ func (cfg *Config) Start(seek func() error) *Stream {
 		cfg.ring.Reset()
 	}
 	s := &Stream{ring: cfg.ring, cfg: *cfg, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	// Amortize scheduling across device periods, but never withhold a
+	// refill below the recovery waterline. Tiny rings wake on every read.
+	s.refill = max(1, min(cfg.Capacity/4, cfg.Rate/20, cfg.Capacity-cfg.Prebuffer))
 	s.positioned.Store(seek == nil)
 	go s.run(ctx, seek)
 	return s
@@ -173,7 +177,7 @@ func (s *Stream) Read(dst []float32, rebuffer bool) int {
 		return 0
 	}
 	n := s.ring.Read(dst)
-	if n > 0 {
+	if n > 0 && !s.Exhausting() && (s.refill <= 1 || s.cfg.Capacity-s.ring.Readable() >= s.refill) {
 		signal(s.wake)
 	}
 	return n
