@@ -1,0 +1,228 @@
+//go:build windows && (amd64 || arm64)
+
+package wasapi
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	v "github.com/YHQY-Dev/velsonic"
+)
+
+// Info describes the current native stream. Latency is the driver's reported
+// maximum stream latency, not a correction to subtract from the audio clock.
+type Info struct {
+	ID           string
+	Default      bool // following the multimedia default
+	BufferFrames int
+	Latency      time.Duration
+	MMCSS        bool
+}
+
+type request struct {
+	id    string
+	reply chan error
+}
+
+// Device implements velsonic.Device. Use Open, then velsonic.NewEngine.
+type Device struct {
+	wave            wave
+	format          v.Format
+	id              string
+	current         atomic.Pointer[Info]
+	mu              sync.Mutex
+	started, closed bool
+	stop, done      chan struct{}
+	switches        chan request
+}
+
+var _ v.Device = (*Device)(nil)
+
+// Open probes a render endpoint without retaining COM resources. An empty
+// ID follows the Windows multimedia default; an explicit ID stays pinned.
+func Open(id string) (*Device, error) {
+	var w wave
+	err := probeApartment(func(enum *object) error {
+		var err error
+		w, err = probe(enum, id)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &Device{
+		wave: w, format: w.format(), id: id,
+		stop: make(chan struct{}), done: make(chan struct{}),
+		switches: make(chan request),
+	}, nil
+}
+func (d *Device) Format() v.Format { return d.format }
+func (d *Device) QueueFrames() int { return max(4096, d.format.SampleRate/4) }
+
+// Info returns the last successfully started endpoint, or zero before Start.
+func (d *Device) Info() Info {
+	if info := d.current.Load(); info != nil {
+		return *info
+	}
+	return Info{}
+}
+func (d *Device) Start(out outputFunc, fail func(error)) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed || d.started || out == nil || fail == nil {
+		return v.ErrDevice
+	}
+	d.started = true
+	ready := make(chan error, 1)
+	go func() {
+		defer close(d.done)
+		if err := d.run(out, ready); err != nil {
+			fail(err)
+		}
+	}()
+	return <-ready
+}
+func (d *Device) Close() error {
+	d.mu.Lock()
+	if !d.closed {
+		close(d.stop)
+		d.closed = true
+	}
+	started := d.started
+	d.mu.Unlock()
+	if started {
+		<-d.done
+	}
+	return nil
+}
+
+// Switch selects a render endpoint without changing the engine format or
+// restarting players. Failed negotiation leaves the previous stream running.
+func (d *Device) Switch(id string) error {
+	if d.current.Load() == nil {
+		return v.ErrDevice
+	}
+	r := request{id, make(chan error, 1)}
+	select {
+	case d.switches <- r:
+		return <-r.reply
+	case <-d.stop:
+		return v.ErrClosed
+	case <-d.done:
+		return v.ErrClosed
+	}
+}
+
+func (d *Device) run(out outputFunc, ready chan<- error) error {
+	q := newQueue(d.QueueFrames(), d.format.Channels)
+	return d.supervise(ready, func(id string) (*session, error) {
+		return d.prepare(id, &q, out)
+	}, multimediaDefault)
+}
+
+func multimediaDefault() (string, error) {
+	var id string
+	err := apartment(func(enum *object) error {
+		var err error
+		id, err = defaultID(enum)
+		return err
+	})
+	return id, err
+}
+
+func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, error), currentDefault func() (string, error)) error {
+	id := d.id
+	start := func(target string) (*session, error) {
+		a, err := prepare(target)
+		if err != nil {
+			return nil, err
+		}
+		if err = a.begin(); err != nil {
+			return nil, err
+		}
+		d.current.Store(&a.info)
+		return a, nil
+	}
+	active, err := start(id)
+	ready <- err
+	if err != nil {
+		return nil
+	}
+	poll := time.NewTicker(500 * time.Millisecond)
+	defer poll.Stop()
+	var failed, resumed time.Time
+	for {
+		if active == nil {
+			if fatal, ok := err.(rejected); ok {
+				return fatal.error
+			}
+			if failed.IsZero() {
+				failed = time.Now()
+			}
+			if time.Since(failed) >= 5*time.Second {
+				return errors.Join(errStalled, err)
+			}
+			r := request{id: id}
+			select {
+			case <-d.stop:
+				return nil
+			case r = <-d.switches:
+			case <-time.After(250 * time.Millisecond):
+			}
+			active, err = start(r.id)
+			if err == nil {
+				id, resumed = r.id, time.Now()
+			}
+			if r.reply != nil {
+				r.reply <- err
+			}
+			continue
+		}
+		var r request
+		select {
+		case <-d.stop:
+			return active.finish()
+		case err = <-active.done:
+			active = nil
+			continue
+		case r = <-d.switches:
+		case <-poll.C:
+			if !failed.IsZero() && time.Since(resumed) > 2*time.Second {
+				failed = time.Time{}
+			}
+			if id != "" {
+				continue
+			}
+			def, probeErr := currentDefault()
+			if probeErr != nil || def == active.info.ID {
+				continue
+			}
+		}
+		next, changeErr := prepare(r.id)
+		if changeErr == nil {
+			previous := active.finish()
+			active = nil
+			if fatal, ok := previous.(rejected); ok {
+				next.grant <- false
+				<-next.done
+				if r.reply != nil {
+					r.reply <- fatal.error
+				}
+				return fatal.error
+			}
+			changeErr = next.begin()
+			if changeErr == nil {
+				active = next
+				id, resumed = r.id, time.Now()
+				d.current.Store(&next.info)
+			} else {
+				err = changeErr
+			}
+		}
+		if r.reply != nil {
+			r.reply <- changeErr
+		}
+	}
+}
