@@ -2,7 +2,7 @@
 
 Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码后的 PCM 渲染到音频设备。它不依赖 CGO、特定解码器或 UI 框架。
 
-**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，支持 Windows 的 WASAPI 共享与独占模式。可选的 `native` 模块提供实验性的 Linux ALSA 和 macOS Audio Queue 输出。以上后端面向 amd64 / arm64，跨平台测试可使用模拟设备。
+**v0.1.0 优先支持 Windows，公共 API 尚未冻结。** 使用 `go get github.com/YHQY-Dev/velsonic@v0.1.0` 安装核心模块。 播放引擎通过 `Device` 接入输出端，支持 Windows 的 WASAPI 共享与独占模式。可选的 `native` 模块提供实验性的 Linux ALSA 和 macOS Audio Queue 输出。以上后端面向 amd64 / arm64，跨平台测试可使用模拟设备。
 
 ## 功能
 
@@ -20,6 +20,34 @@ Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码
 | 应用（如 Velodya） | 打开和释放输入，管理网络、缓存、播放队列、用户偏好与界面，决定播放哪一首 |
 
 应用负责将解码器接入 `Source`。Velsonic 借用音源，不关闭底层文件。阻塞输入须提供 `Options.Interrupt`，同时唤醒读取、定位和预读，并保持取消状态直到引擎调用返回的释放函数。`Player.Stop` 或 `Engine.Close` 返回后，应用才能复用或释放游标。
+
+## 接入播放器
+
+下面的函数接收已启动的引擎和应用持有的**有界读取**音源，等待一首曲目播放完毕。`Changes()` 是合并通知，不是逐帧进度流；通道关闭时也要检查最终状态。若由 UI 控制切歌，可在其他 goroutine 调用 `Stop()`，不要在解码器回调里调用播放器控制方法。
+
+```go
+// import "github.com/YHQY-Dev/velsonic"
+func playOne(e *velsonic.Engine, src velsonic.Source) error {
+    p, err := e.NewPlayer(src, velsonic.Options{})
+    if err != nil { return err }
+    defer p.Stop()
+    if err := p.Play(); err != nil { return err }
+    for {
+        st := p.Status()
+        switch st.State {
+        case velsonic.Ended:
+            return nil
+        case velsonic.Failed:
+            return st.Err
+        case velsonic.Stopped:
+            return velsonic.ErrStopped
+        }
+        <-p.Changes()
+    }
+}
+```
+
+`engine.Format()` 返回固定的逻辑输出格式。源与设备声道数或布局不一致且未提供矩阵时，`errors.Is(err, velsonic.ErrMatrixRequired)` 和 `errors.Is(err, velsonic.ErrFormat)` 均为真。比如设备布局为 `FL FR`，解码器只报告双声道时，**仅当应用确认输入顺序也是左、右**，才传入 `velsonic.Options{Matrix: [][]float64{{1, 0}, {0, 1}}}`。矩阵每行对应一个输出声道，每列对应一个输入声道。
 
 ## Windows 输出
 
@@ -57,7 +85,7 @@ device, err := wasapi.OpenExclusive("", wasapi.ExclusiveOptions{
 
 ## Linux 与 macOS 输出
 
-`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块，要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
+`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块（未随核心 v0.1.0 发布），要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
 
 ```go
 // import "github.com/YHQY-Dev/velsonic/native"
@@ -83,12 +111,12 @@ defer engine.Close()
 
 - `NewEngine(device)` 启动设备，`engine.NewPlayer(source, options)` 创建播放器。`Play` 异步预缓冲或恢复，`Pause` 停止提交新帧，`Stop` 永久注销该播放器。暂停或停止不会清空其他播放器共享的设备队列。
 - `Status().Position` 只跟随实际呈现的有效音频。静音样本计时，欠载补零不计时。`Changes()` 合并状态通知，收到后读取 `Status()`；异步处理时核对 `Generation`，只在当前操作进入 `Ended` 时自动切歌。
-- 单音源实现 `Seeker` 时可用 `SeekFrame`。定位重建处理管线，保留暂停状态；旧音频呈现完毕且定位成功后才显示新位置。定位失败不从未知位置恢复。
+- 单音源实现 `Seeker` 时可用 `SeekFrame`。返回 `nil` 只表示已受理；调用会先中断并等待上一轮工作线程退出，实际定位异步执行。从 `Idle` 定位也会启动播放。定位重建处理管线，保留暂停状态；旧音频呈现完毕且定位成功后才显示新位置。定位失败不从未知位置恢复。
 - `Options.Following` 接收预先确定的连续音源，要求独立游标、相同采样率、声道数和布局。引擎预读下一轨首块，跨轨共享滤波器和时钟。进度按整段累计，暂不支持跨轨定位。
 
 ## PCM 约定
 
-- 输入为交错 `float32`，`1.0` 表示满幅参考，允许超出 `[-1, 1]`。播放和分析在处理前将 NaN 和无穷值按单个样本置零；最终混音溢出的样本也输出零。每个音源的采样率和声道数固定，未知布局不推断扬声器位置。
+- 输入为交错 `float32`，`1.0` 表示满幅参考，允许超出 `[-1, 1]`。播放和分析在处理前将 NaN 和无穷值按单个样本置零；矩阵及重采样、均衡和最终混音转为 `float32` 时溢出的样本也输出零。每个音源的采样率和声道数固定，未知布局不推断扬声器位置。
 - 读取按样本值计数，长度、定位和进度按源帧计数。`TotalFrames == -1` 表示未知，`0` 表示已知为空；定位能力单独判断。
 - 先消费有效数据，再处理同次返回的错误。半帧可跨读取补齐，不能跨音源拼接。正常 EOF 后须等有效音频呈现完毕才算自然结束；停止、取消和失败不触发自动切歌。
 
