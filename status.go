@@ -47,10 +47,13 @@ func (p *Player) Status() Status {
 		st.State = Idle
 	default:
 		s := op.stream
+		// Read the final publication first: Ended implies that the worker
+		// has finished and its error and readiness are both visible.
+		ended := op.ended.Load()
 		st.InputDone = s.Finished()
 		st.Ready = s.Ready() || st.InputDone
 		switch {
-		case op.ended.Load():
+		case ended:
 			st.State = Ended
 			if err := s.Err(); err != nil {
 				category := ErrSource
