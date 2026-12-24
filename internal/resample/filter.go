@@ -11,7 +11,7 @@ import (
 type Quality uint8
 
 const (
-	// Balanced uses four-point Catmull-Rom for upsampling and sinc for decimation.
+	// Balanced uses Lanczos-4 for upsampling and Kaiser sinc for decimation.
 	Balanced Quality = iota
 	// High uses the original Blackman-windowed sinc in both directions.
 	High
@@ -77,15 +77,22 @@ func (c *filterCache) lookup(key filterKey) *cacheEntry {
 func (k filterKey) build() *table {
 	t := &table{phases: min(k.out, maxPhases), interpolate: k.out > maxPhases}
 	if k.quality == Balanced && k.in < k.out {
-		t.width, t.radius = 4, 2
-		t.taps = make([]float64, 4*(t.phases+1))
-		for i := 0; i <= t.phases; i++ {
-			x := float64(i) / float64(t.phases)
-			row := t.taps[4*i : 4*i+4]
-			row[0] = -0.5 * x * (1 - x) * (1 - x)
-			row[1] = 1 + x*x*(1.5*x-2.5)
-			row[2] = x * (0.5 + x*(2-1.5*x))
-			row[3] = -0.5 * x * x * (1 - x)
+		t.width, t.radius = 8, 4
+		t.taps = make([]float64, 8*(t.phases+1))
+		// Preserve input samples exactly at integral phase, including the
+		// extra row used for interpolation at uncommon rate ratios.
+		t.taps[3], t.taps[8*t.phases+4] = 1, 1
+		for i := 1; i < t.phases; i++ {
+			row := t.taps[8*i : 8*i+8]
+			var sum float64
+			for j := range row {
+				x := math.Pi * (float64(j-3) - float64(i)/float64(t.phases))
+				row[j] = 4 * math.Sin(x) * math.Sin(x/4) / (x * x)
+				sum += row[j]
+			}
+			for j := range row {
+				row[j] /= sum
+			}
 		}
 		return t
 	}

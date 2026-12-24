@@ -26,19 +26,19 @@ func (s *sampleSource) Read(p []float32) (int, error) {
 	return n, nil
 }
 
-func TestBalancedCubic(t *testing.T) {
+func TestBalancedLanczos(t *testing.T) {
 	src := &sampleSource{4, 1, []float32{0, 1, 0, 0}}
 	d, err := NewWithQuality(src, 8, nil, 1, Balanced)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []float32{0, 0.5625, 1, 0.5625, 0, -0.0625, 0, 0}
+	want := []float32{0, 0.6188774, 1, 0.6188774, 0, -0.16601136, 0, 0.05976409}
 	got := make([]float32, len(want)+1)
 	if n, err := d.Read(got); n != len(want) || err != io.EOF {
 		t.Fatal(n, err)
 	}
 	for i, v := range want {
-		if got[i] != v {
+		if math.Abs(float64(got[i]-v)) > 1e-7 {
 			t.Fatalf("sample %d: got %g, want %g", i, got[i], v)
 		}
 	}
@@ -55,8 +55,8 @@ func TestFrequencyResponse(t *testing.T) {
 		maxGainErrorDB float64
 		maxResidualDB  float64
 	}{
-		{"balanced/up", Balanced, 44100, 48000, 5000, 0.05, -40},
-		{"balanced/treble", Balanced, 44100, 48000, 18000, 3.5, -6},
+		{"balanced/up", Balanced, 44100, 48000, 5000, 0.03, -48},
+		{"balanced/treble", Balanced, 44100, 48000, 18000, 1.2, -14},
 		{"high/mid", High, 44100, 48000, 5000, 0.01, -80},
 		{"high/up", High, 44100, 48000, 18000, 0.01, -80},
 		{"balanced/down", Balanced, 48000, 32000, 14000, 0.01, -75},
@@ -118,7 +118,9 @@ func TestStereoConvolution(t *testing.T) {
 		stereo[2*i], stereo[2*i+1] = left[i], right[i]
 	}
 	for _, q := range []Quality{Balanced, High} {
-		for _, rate := range []int{32000, 48000} {
+		// Integer decimation uses symmetric pairs; fractional rates exercise
+		// the full kernel, including odd tails and interpolated phases.
+		for _, rate := range []int{14700, 22050, 32000, 44101, 48000} {
 			render := func(data []float32, channels int) []float32 {
 				d, err := NewWithQuality(&sampleSource{44100, channels, data}, rate, nil, 1, q)
 				if err != nil {
@@ -189,7 +191,7 @@ func TestFilterCache(t *testing.T) {
 		}
 	}
 	if c.get(44100, 48000, Balanced) == c.get(44100, 48000, High) {
-		t.Fatal("cubic and sinc tables collided")
+		t.Fatal("Lanczos and Blackman tables collided")
 	}
 	old := c.get(48000, 32000, High)
 	if old.width <= c.get(48000, 32000, Balanced).width {

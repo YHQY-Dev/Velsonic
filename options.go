@@ -13,7 +13,7 @@ import (
 type Quality = resample.Quality
 
 const (
-	Balanced = resample.Balanced // cubic upsampling, low-pass sinc downsampling
+	Balanced = resample.Balanced // Lanczos-4 upsampling, low-pass sinc downsampling
 	High     = resample.High     // windowed sinc in both directions
 )
 

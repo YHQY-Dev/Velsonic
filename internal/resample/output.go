@@ -187,17 +187,32 @@ func (d *Output) convolve(first int64, row []float64) {
 	start := int(first%d.ringFrames) * d.out
 	x := d.ring[start : start+len(row)*d.out]
 	if d.out == 2 {
+		// Process four taps per bounds check. Keep the running sums on
+		// the left to preserve the scalar floating-point addition order.
 		var l, r float64
 		if d.phases == 1 && d.width > 1 {
 			// Integer decimation has only a symmetric zero-phase kernel.
 			mid := len(row) / 2
 			l, r = row[mid]*x[2*mid], row[mid]*x[2*mid+1]
-			for i, w := range row[:mid] {
+			row = row[:mid]
+			for len(row) >= 4 {
+				y := x[len(x)-8:]
+				l = l + row[0]*(x[0]+y[6]) + row[1]*(x[2]+y[4]) + row[2]*(x[4]+y[2]) + row[3]*(x[6]+y[0])
+				r = r + row[0]*(x[1]+y[7]) + row[1]*(x[3]+y[5]) + row[2]*(x[5]+y[3]) + row[3]*(x[7]+y[1])
+				row, x = row[4:], x[8:len(x)-8]
+			}
+			for i, w := range row {
 				j := len(x) - 2 - 2*i
 				l += w * (x[2*i] + x[j])
 				r += w * (x[2*i+1] + x[j+1])
 			}
 		} else {
+			for len(row) >= 4 {
+				_ = x[7]
+				l = l + row[0]*x[0] + row[1]*x[2] + row[2]*x[4] + row[3]*x[6]
+				r = r + row[0]*x[1] + row[1]*x[3] + row[2]*x[5] + row[3]*x[7]
+				row, x = row[4:], x[8:]
+			}
 			for i, w := range row {
 				l += w * x[2*i]
 				r += w * x[2*i+1]
@@ -230,8 +245,8 @@ func (d *Output) read(p []float32, short bool) (int, error) {
 			if short && n > 0 && d.terminal == nil && d.filled <= d.center+int64(d.radius) {
 				break
 			}
-			if d.width == 4 && d.out == 2 && !d.interpolate && d.center > 0 && d.center+2 < d.filled && len(p)-n >= 2 {
-				n += d.cubicStereo(p[n:])
+			if d.width == 8 && d.out == 2 && !d.interpolate && d.center >= 3 && d.center+4 < d.filled && len(p)-n >= 2 {
+				n += d.lanczosStereo(p[n:])
 				continue
 			}
 			if e := d.next(); e != nil {
