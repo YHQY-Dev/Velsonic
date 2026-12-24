@@ -25,13 +25,14 @@ func TestWave(t *testing.T) {
 
 func TestSupervisor(t *testing.T) {
 	lost := errors.New("unplugged")
-	var users atomic.Int32
+	var users, opens atomic.Int32
 	var unplugged atomic.Bool
 	var def atomic.Value
 	def.Store("A")
 	disconnect := make(chan error, 1)
 	retried := make(chan struct{}, 1)
 	prepare := func(id string) (*session, error) {
+		opens.Add(1)
 		follow := id == ""
 		if follow {
 			id = def.Load().(string)
@@ -78,6 +79,11 @@ func TestSupervisor(t *testing.T) {
 	defer d.Close()
 	if err := <-ready; err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []string{"A", "A", "", ""} {
+		if err := d.Switch(id); err != nil || d.Info().Default != (id == "") || opens.Load() != 1 {
+			t.Fatal(id, err, d.Info(), opens.Load())
+		}
 	}
 	unplugged.Store(true)
 	disconnect <- lost

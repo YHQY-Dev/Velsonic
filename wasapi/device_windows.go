@@ -139,19 +139,34 @@ func (d *Device) Switch(id string) error {
 
 func (d *Device) run(out outputFunc, ready chan<- error) error {
 	q := newQueue(d.QueueFrames(), d.format.Channels)
+	// Open lazily, off the render thread and outside the startup path.
+	// Reuse the supervisor's apartment rather than initializing COM on
+	// every default-device poll. Drop stale interfaces on service loss.
+	var enum *object
+	release := func() {
+		if enum != nil {
+			closeEnumerator(enum)
+			enum = nil
+		}
+	}
+	defer release()
+	currentDefault := func() (string, error) {
+		if enum == nil {
+			var err error
+			enum, err = openEnumerator()
+			if err != nil {
+				return "", err
+			}
+		}
+		id, err := defaultID(enum)
+		if err != nil {
+			release()
+		}
+		return id, err
+	}
 	return d.supervise(ready, func(id string) (*session, error) {
 		return d.prepare(id, &q, out)
-	}, multimediaDefault)
-}
-
-func multimediaDefault() (string, error) {
-	var id string
-	err := apartment(func(enum *object) error {
-		var err error
-		id, err = defaultID(enum)
-		return err
-	})
-	return id, err
+	}, currentDefault)
 }
 
 func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, error), currentDefault func() (string, error)) error {
@@ -172,8 +187,12 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 	if err != nil {
 		return nil
 	}
-	poll := time.NewTicker(500 * time.Millisecond)
-	defer poll.Stop()
+	var poll *time.Ticker
+	defer func() {
+		if poll != nil {
+			poll.Stop()
+		}
+	}()
 	var failed, resumed time.Time
 	for {
 		if active == nil {
@@ -208,6 +227,16 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 			}
 			continue
 		}
+		var ticks <-chan time.Time
+		if id == "" {
+			if poll == nil {
+				poll = time.NewTicker(500 * time.Millisecond)
+			}
+			ticks = poll.C
+		} else if poll != nil {
+			poll.Stop()
+			poll = nil
+		}
 		var r request
 		select {
 		case <-d.stop:
@@ -216,18 +245,15 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 			active = nil
 			continue
 		case r = <-d.switches:
-		case <-poll.C:
-			if id != "" {
-				continue
-			}
+		case <-ticks:
 			def, probeErr := currentDefault()
 			if probeErr != nil || def == active.info.ID {
 				continue
 			}
 		}
-		// An exclusive client cannot open a second stream on itself.
-		// Switching between pinned and default may only change the policy.
-		if d.exclusive && r.reply != nil {
+		// A policy change on the same endpoint needs no stream restart.
+		// Reopening adds a gap in shared mode and fails in exclusive mode.
+		if r.reply != nil {
 			target := r.id
 			if target == "" {
 				target, _ = currentDefault()

@@ -61,20 +61,35 @@ func result(op string, hr uintptr) error {
 // Every interface, including services, is created, used and released on one
 // locked OS thread. Balance both S_OK and S_FALSE with CoUninitialize.
 func apartment(run func(*object) error) error {
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	hr, _, _ := coInit.Call(0, 0)
-	if err := result("CoInitializeEx", hr); err != nil {
+	enum, err := openEnumerator()
+	if err != nil {
 		return err
 	}
-	defer coUninit.Call()
+	defer closeEnumerator(enum)
+	return run(enum)
+}
+
+// The owning goroutine must call closeEnumerator before it exits.
+func openEnumerator() (*object, error) {
+	runtime.LockOSThread()
+	hr, _, _ := coInit.Call(0, 0)
+	if err := result("CoInitializeEx", hr); err != nil {
+		runtime.UnlockOSThread()
+		return nil, err
+	}
 	var enum *object
 	hr, _, _ = coCreate.Call(uintptr(unsafe.Pointer(&clsEnumerator)), 0, 1, uintptr(unsafe.Pointer(&iidEnumerator)), uintptr(unsafe.Pointer(&enum)))
 	if err := result("CoCreateInstance", hr); err != nil {
-		return err
+		coUninit.Call()
+		runtime.UnlockOSThread()
+		return nil, err
 	}
-	defer enum.release()
-	return run(enum)
+	return enum, nil
+}
+func closeEnumerator(enum *object) {
+	enum.release()
+	coUninit.Call()
+	runtime.UnlockOSThread()
 }
 
 // A UI caller may already own an STA. Run public probes off its thread so
