@@ -83,7 +83,15 @@ func newDevice(id string, w wave) *Device {
 	}
 }
 func (d *Device) Format() v.Format { return d.format }
-func (d *Device) QueueFrames() int { return max(4096, d.format.SampleRate/4) }
+
+// QueueFrames reserves 125 ms for shared streams. Exclusive endpoints
+// need room for two complete buffers at the selected device period.
+func (d *Device) QueueFrames() int {
+	if d.exclusive {
+		return max(4096, d.format.SampleRate/4)
+	}
+	return max(4096, d.format.SampleRate/8)
+}
 
 // Info returns the last successfully started endpoint, or zero before Start.
 func (d *Device) Info() Info {
