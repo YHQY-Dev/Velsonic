@@ -38,7 +38,12 @@ func (p *Player) mix(dst []float32, submitted, presented int64, token *pauseToke
 	}
 	if len(dst) > 0 && !paused && s.Ready() {
 		recovering := op.starved.Load()
+		volume := math.Float32frombits(p.volume.Load())
+		direct := p.engine.solo && volume == 1 && (op.level.Unity() || op.reset.Load() || recovering) && !p.fade
 		tmp := p.engine.scratch[:len(dst)]
+		if direct {
+			tmp = dst
+		}
 		n := s.Read(tmp, recovering)
 		ch := p.cfg.Channels
 		if n > 0 {
@@ -48,7 +53,6 @@ func (p *Player) mix(dst []float32, submitted, presented int64, token *pauseToke
 			p.timeline.Submit(submitted, op.base, op.offset, s.Fetched(), n)
 			op.offset += int64(n)
 			p.tail = submitted + int64(n)
-			volume := math.Float32frombits(p.volume.Load())
 			if op.reset.Swap(false) || recovering {
 				initial := volume
 				if p.fade {
@@ -56,7 +60,9 @@ func (p *Player) mix(dst []float32, submitted, presented int64, token *pauseToke
 				}
 				op.level.Reset(initial)
 			}
-			op.level.Add(dst, tmp[:n*ch], ch, volume, p.ramp)
+			if !direct {
+				op.level.Add(dst, tmp[:n*ch], ch, volume, p.ramp)
+			}
 		}
 		starving := n < len(dst)/ch && !s.Exhausting()
 		if starving != recovering {

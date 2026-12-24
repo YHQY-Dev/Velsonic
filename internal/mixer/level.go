@@ -8,6 +8,8 @@ type Level struct {
 	left                  int
 }
 
+// Unity permits a direct ring read only when no ramp remains.
+func (l *Level) Unity() bool     { return l.left == 0 && l.current == 1 }
 func (l *Level) Reset(v float32) { *l = Level{current: v, target: v} }
 func (l *Level) Add(dst, src []float32, channels int, target float32, ramp int) {
 	if target != l.target {

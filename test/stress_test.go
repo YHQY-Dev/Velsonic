@@ -150,14 +150,17 @@ func TestMixAllocations(t *testing.T) {
 	}
 }
 
-func BenchmarkMixFourStereo128(b *testing.B) {
+func BenchmarkMixFourStereo128(b *testing.B) { benchmarkMix(b, 4) }
+func BenchmarkMixSoloStereo128(b *testing.B) { benchmarkMix(b, 1) }
+
+func benchmarkMix(b *testing.B, voices int) {
 	e, d := engine(b, stereo, 128)
 	const blocks = 1024
 	data := make([]float32, blocks*256)
 	for i := range data {
 		data[i] = .2
 	}
-	var players [4]*v.Player
+	players := make([]*v.Player, voices)
 	var dst [256]float32
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -173,7 +176,7 @@ func BenchmarkMixFourStereo128(b *testing.B) {
 			}
 			b.StartTimer()
 		}
-		if d.Pull(dst[:]) != nil || d.Advance(128) != nil || dst[0] != .8 {
+		if d.Pull(dst[:]) != nil || d.Advance(128) != nil || dst[0] != .2*float32(voices) {
 			b.Fatal("missing mix")
 		}
 	}

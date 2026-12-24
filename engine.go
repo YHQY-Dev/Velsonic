@@ -29,6 +29,7 @@ type Engine struct {
 	err             error
 	limiter         atomic.Pointer[limiterSettings]
 	// Output thread only.
+	solo                 bool
 	tick                 uint64
 	envelope             float64
 	submitted, presented int64
@@ -121,6 +122,7 @@ func (e *Engine) output(dst []float32, presented int64) error {
 	clear(dst)
 	e.tick++
 	list := e.active.Load().players
+	e.solo = len(list) == 1
 	for _, p := range list {
 		if p.mixedTick == e.tick {
 			continue
