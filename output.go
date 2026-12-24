@@ -30,7 +30,7 @@ func (p *Player) mix(dst, tmp []float32, submitted, presented int64) {
 			if op.offset == 0 {
 				op.first = submitted
 			}
-			p.timeline.Submit(submitted, op.base, op.offset, op.base+s.Fetched(), n)
+			p.timeline.Submit(submitted, op.base, op.offset, s.Fetched(), n)
 			op.offset += int64(n)
 			p.tail = submitted + int64(n)
 			volume := math.Float32frombits(p.volume.Load())

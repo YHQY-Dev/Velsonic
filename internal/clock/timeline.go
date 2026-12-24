@@ -1,6 +1,8 @@
 // Package clock maps presented device intervals to source frames.
 package clock
 
+import "math"
+
 // A span has one source origin and one rational output offset. Gaps between
 // spans are device silence and must not move the source position.
 type span struct {
@@ -19,8 +21,8 @@ func New(queue, inputRate, outputRate int) Timeline {
 }
 func (t *Timeline) Empty() bool { return t.count == 0 }
 
-// Submit records only the valid prefix of a device request. limit is the
-// exclusive source end when known, including the short final filter step.
+// Submit records only the valid prefix. limit counts source frames fetched
+// relative to base; the final filter step may be shorter than a full step.
 func (t *Timeline) Submit(start, base, offset, limit int64, frames int) {
 	if frames == 0 {
 		return
@@ -38,11 +40,17 @@ func (t *Timeline) Advance(presented, position int64) int64 {
 		if presented <= s.start {
 			break
 		}
-		n := s.offset + min(presented, s.end) - s.start
-		position = s.base + n/t.out*t.in + n%t.out*t.in/t.out
-		if s.limit >= 0 {
-			position = min(position, s.limit)
+		n := s.offset + (min(presented, s.end) - s.start)
+		// Clamp the relative displacement before adding a possibly large
+		// seek target. Neither a filter tail nor an unknown length can wrap it.
+		limit := min(s.limit, math.MaxInt64-s.base)
+		whole, rest := n/t.out, n%t.out*t.in/t.out
+		delta := limit
+		if whole <= limit/t.in {
+			delta = whole * t.in
+			delta += min(rest, limit-delta)
 		}
+		position = s.base + delta
 		if presented < s.end {
 			break
 		}
