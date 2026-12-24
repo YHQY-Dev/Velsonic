@@ -61,6 +61,10 @@ func TestFrequencyResponse(t *testing.T) {
 		{"high/up", High, 44100, 48000, 18000, 0.01, -80},
 		{"balanced/down", Balanced, 48000, 32000, 14000, 0.01, -75},
 		{"high/down", High, 48000, 32000, 14000, 0.01, -75},
+		{"balanced/bass", Balanced, 96000, 48000, 20, 0.01, -80},
+		{"balanced/upper", Balanced, 96000, 48000, 20000, 0.01, -75},
+		{"balanced/fold", Balanced, 96000, 48000, 27000, 0, -80},
+		{"high/fold", High, 96000, 48000, 36000, 0, -80},
 		{"balanced/alias", Balanced, 48000, 32000, 17000, 0, -80},
 		{"high/alias", High, 48000, 32000, 17000, 0, -80},
 		{"balanced/8x-alias", Balanced, 96000, 12000, 7000, 0, -80},
@@ -138,6 +142,46 @@ func TestStereoConvolution(t *testing.T) {
 			for i := range l {
 				if both[2*i] != l[i] || both[2*i+1] != r[i] {
 					t.Fatalf("quality %d, rate %d: mismatch at frame %d", q, rate, i)
+				}
+			}
+		}
+	}
+}
+
+// Odd-sized reads force scalar/paired transitions at arbitrary ring positions.
+func TestDecimationPartitions(t *testing.T) {
+	data := make([]float32, 2*8197)
+	for i := range data {
+		data[i] = float32(i%73-36) / 8
+	}
+	data[202], data[1001] = float32(math.NaN()), float32(math.Inf(-1))
+	for ratio := 2; ratio <= 8; ratio++ {
+		for _, q := range []Quality{Balanced, High} {
+			render := func(size int) []float32 {
+				d, err := NewWithQuality(&sampleSource{48000 * ratio, 2, data}, 48000, nil, 1, q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var result []float32
+				buf := make([]float32, size)
+				for {
+					n, err := d.Read(buf)
+					result = append(result, buf[:n]...)
+					if err == io.EOF {
+						return result
+					}
+					if err != nil || n == 0 {
+						t.Fatal(n, err)
+					}
+				}
+			}
+			a, b := render(1), render(97)
+			if len(a) != 2*((8197+ratio-1)/ratio) || len(b) != len(a) {
+				t.Fatal(ratio, len(a), len(b))
+			}
+			for i, x := range a {
+				if x != b[i] || math.IsInf(float64(x), 0) {
+					t.Fatal(ratio, q, i, x, b[i])
 				}
 			}
 		}
