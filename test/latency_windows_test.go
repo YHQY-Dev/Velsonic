@@ -3,6 +3,7 @@
 package velsonic_test
 
 import (
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -24,6 +25,37 @@ func TestFixedStereoBus(t *testing.T) {
 		t.Fatal(d.Format())
 	}
 	check(t, d.Close())
+}
+
+// A failed asynchronous activation must release the COM session before retry.
+func TestAsyncEndpointRetry(t *testing.T) {
+	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
+		t.Skip("requires a Windows render device")
+	}
+	bad, err := wasapi.OpenStereo("velsonic-missing-endpoint", 48000)
+	check(t, err)
+	e, err := v.NewEngineAsync(bad)
+	check(t, err)
+	if !errors.Is(e.WaitStarted(), v.ErrDevice) || !errors.Is(e.Close(), v.ErrDevice) {
+		t.Fatal("missing endpoint did not fail")
+	}
+	d, err := wasapi.OpenStereo("", 48000)
+	check(t, err)
+	e, err = v.NewEngineAsync(d)
+	check(t, err)
+	defer e.Close()
+	f := e.Format()
+	f.TotalFrames = 24000
+	p := play(t, e, &silentSource{f, 48000}, v.Options{})
+	check(t, e.WaitStarted())
+	id := d.Info().ID
+	if id == "" || d.Switch("velsonic-missing-endpoint") == nil || d.Info().ID != id {
+		t.Fatal(d.Info())
+	}
+	st := wait(t, p, func(s v.Status) bool { return s.Err != nil || s.State == v.Ended })
+	if st.Err != nil || st.Position != f.TotalFrames || st.Underruns != 0 {
+		t.Fatal(st)
+	}
 }
 
 // Exercise the two independent clocks and prebuffer gates on a real endpoint.
@@ -65,7 +97,7 @@ func BenchmarkSharedStart(b *testing.B) {
 	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
 		b.Skip("requires a Windows render device")
 	}
-	for _, mode := range []string{"probe", "stereo"} {
+	for _, mode := range []string{"probe", "stereo", "parallel"} {
 		b.Run(mode, func(b *testing.B) {
 			var open, first time.Duration
 			for i := 0; i < b.N; i++ {
@@ -78,12 +110,17 @@ func BenchmarkSharedStart(b *testing.B) {
 					d, err = wasapi.OpenStereo("", 48000)
 				}
 				check(b, err)
-				e, err := v.NewEngine(d)
+				create := v.NewEngine
+				if mode == "parallel" {
+					create = v.NewEngineAsync
+				}
+				e, err := create(d)
 				check(b, err)
-				open += time.Since(start)
 				f := e.Format()
 				f.TotalFrames = int64(f.SampleRate)
 				p := play(b, e, &silentSource{f, f.SampleRate * f.Channels}, v.Options{})
+				check(b, e.WaitStarted())
+				open += time.Since(start)
 				for p.Status().Position == 0 {
 					if time.Since(start) > 3*time.Second {
 						e.Close()

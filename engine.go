@@ -22,6 +22,8 @@ type Engine struct {
 	mu              sync.Mutex
 	links           sync.Mutex // serializes control operations involving two players
 	closed          bool
+	started         chan struct{}
+	startErr        error
 	done            chan struct{}
 	shutdownRequest chan error
 	err             error
@@ -36,6 +38,30 @@ type Engine struct {
 // NewEngine takes ownership of a valid, unopened device and starts it.
 // Validation failures leave it untouched. If Start fails, NewEngine closes it.
 func NewEngine(d Device) (*Engine, error) {
+	e, err := newEngine(d)
+	if err != nil {
+		return nil, err
+	}
+	e.start()
+	if e.startErr != nil {
+		return nil, e.startErr
+	}
+	return e, nil
+}
+
+// NewEngineAsync validates d synchronously, then starts it in the background.
+// Players may prebuffer immediately so the first device callback can use PCM.
+// A startup failure shuts down the engine and is reported by WaitStarted and Close.
+func NewEngineAsync(d Device) (*Engine, error) {
+	e, err := newEngine(d)
+	if err != nil {
+		return nil, err
+	}
+	go e.start()
+	return e, nil
+}
+
+func newEngine(d Device) (*Engine, error) {
 	if d == nil {
 		return nil, ErrDevice
 	}
@@ -46,14 +72,28 @@ func NewEngine(d Device) (*Engine, error) {
 	e := &Engine{
 		device: d, format: f, limit: q, envelope: 1,
 		scratch: make([]float32, q*f.Channels),
-		done:    make(chan struct{}), shutdownRequest: make(chan error, 1),
+		started: make(chan struct{}), done: make(chan struct{}), shutdownRequest: make(chan error, 1),
 	}
 	e.active.Store(&roster{})
-	if err := d.Start(e.output, e.fail); err != nil {
-		return nil, errors.Join(ErrDevice, err, d.Close())
+	return e, nil
+}
+
+func (e *Engine) start() {
+	defer close(e.started)
+	if err := e.device.Start(e.output, e.fail); err != nil {
+		// A concurrent Close must not hide a failed Start.
+		e.finish(err)
+		e.startErr = e.err
+		return
 	}
 	go e.shutdown()
-	return e, nil
+}
+
+// WaitStarted waits for device startup, not the first presented frame.
+// Later device failures are reported by Done and Close.
+func (e *Engine) WaitStarted() error {
+	<-e.started
+	return e.startErr
 }
 
 // Driver failure and Close use the same mailbox. The first request wins,
@@ -149,7 +189,10 @@ func (e *Engine) Close() error {
 }
 
 func (e *Engine) shutdown() {
-	cause := <-e.shutdownRequest
+	e.finish(<-e.shutdownRequest)
+}
+
+func (e *Engine) finish(cause error) {
 	if cause != nil {
 		cause = errors.Join(ErrDevice, cause)
 	}
