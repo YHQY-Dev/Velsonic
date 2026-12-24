@@ -47,6 +47,47 @@ jobs:
           go build ./...
           go vet ./...
 
+  native:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: native
+    env:
+      CGO_ENABLED: '0'
+      VELSONIC_ALSA_NULL_TEST: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache-dependency-path: native/go.sum
+      - name: Install ALSA runtime for null PCM
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -shuffle=on -count=3 -timeout=60s ./...
+      - name: Compile both 64-bit architectures
+        run: |
+          for arch in amd64 arm64; do
+            GOARCH=$arch go test -c -o "$RUNNER_TEMP/native-$arch.test" .
+          done
+      - name: Check native backend races on the host OS
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -shuffle=on -count=3 -timeout=90s ./...
+      - name: Check core races on macOS (Linux runs in stability)
+        if: runner.os == 'macOS'
+        working-directory: .
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -shuffle=on -count=3 -timeout=3m ./...
+
   stability:
     runs-on: ubuntu-latest
     timeout-minutes: 15
