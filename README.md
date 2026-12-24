@@ -2,7 +2,9 @@
 
 Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码后的 PCM 渲染到音频设备。它不依赖 CGO、特定解码器或 UI 框架。
 
-**v0.1.0 优先支持 Windows，公共 API 尚未冻结。** 使用 `go get github.com/YHQY-Dev/velsonic@v0.1.0` 安装核心模块。 播放引擎通过 `Device` 接入输出端，支持 Windows 的 WASAPI 共享与独占模式。可选的 `native` 模块提供实验性的 Linux ALSA 和 macOS Audio Queue 输出。以上后端面向 amd64 / arm64，跨平台测试可使用模拟设备。
+**优先支持 Windows，公共 API 尚未冻结。** 使用 `go get github.com/YHQY-Dev/velsonic@v0.2.0` 安装核心模块。由 v0.1.0 升级时，如需保留原有重采样滤波特性，请显式设置 `Quality: velsonic.High`。
+
+播放引擎通过 `Device` 接入输出端，支持 Windows 的 WASAPI 共享与独占模式。可选的 `native` 模块提供实验性的 Linux ALSA 和 macOS Audio Queue 输出。以上后端面向 amd64 / arm64，跨平台测试可使用模拟设备。
 
 ## 功能
 
@@ -68,6 +70,8 @@ defer engine.Close()
 - 设备失效时保留尚未确认呈现的帧，按原选择策略重连，约 5 秒仍未恢复则结束引擎并通过 `Engine.Close()` 返回错误。指定端点不会自动改播到其他声卡。切换或断开可能短暂停顿；若末次时钟不可读，少量音频可能重复。
 - 默认测试不打开声卡。在 Windows 上设置 `VELSONIC_WASAPI_TEST=1` 再运行 `go test ./test -run TestWASAPISilent -count=1 -v`，可用静音 PCM 验证真实设备播放和切换。
 
+若应用始终使用固定的双声道混音格式，可用 `wasapi.OpenStereo("", 48000)` 跳过端点格式探测，按 `FL FR` 打开共享输出。此时设备错误在 `NewEngine` 返回，实际端点格式可能由 Windows 转换。需要按系统混音格式处理时仍用 `Open`。建议让同一 `Engine` 跨曲目运行，避免每次切歌重新打开设备。
+
 ### 独占模式
 
 用以下调用替代 `wasapi.Open("")`。`OpenExclusive` 仅探测格式；`NewEngine` 才申请独占，可能影响其他应用的声音。使用完毕调用 `Engine.Close()` 释放设备。
@@ -85,7 +89,7 @@ device, err := wasapi.OpenExclusive("", wasapi.ExclusiveOptions{
 
 ## Linux 与 macOS 输出
 
-`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块（未随核心 v0.1.0 发布），要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
+`github.com/YHQY-Dev/velsonic/native` 是独立 Go 模块（未随核心 v0.2.0 发布），要求 Go 1.25+，通过 `purego` 加载系统库。核心模块和 Windows 后端不引入这项依赖。
 
 ```go
 // import "github.com/YHQY-Dev/velsonic/native"
@@ -103,6 +107,11 @@ defer engine.Close()
 
 ## 音频处理与分析
 
+`Options.Quality` 只影响采样率转换。同采样率绕过滤波器，不影响声道矩阵、增益等处理。定位后复用缓冲内存和只读系数，不复用上一段的样本、相位或均衡器状态。
+
+- `velsonic.Balanced`（零值）：升采样使用四点三次插值，降采样使用较短的 Kaiser 窗 sinc。优先降低计算量，升采样时高频有衰减和镜像。
+- `velsonic.High`：双向使用 v0.1.0 的 Blackman 窗 sinc。希望保持原有滤波特性时显式选择此档。44.1 → 48 kHz 的 18 kHz 单频测试中，Balanced 和 High 的基频增益分别约为 −3.10 dB 和 −0.00002 dB；这是单个测点，不代表整个频带。
+
 - `Options.Equalizer` 接收最多 32 个 `EQBand{Frequency, Q, GainDB}`，中心频率以 Hz 为单位，低于设备采样率的一半。工作线程在重采样后处理，跨轨保留滤波历史，定位时重置。
 - `engine.SetLimiter(velsonic.Limiter{Ceiling: 0.95, Release: 100*time.Millisecond})` 在混音后按帧联动各声道限制样本峰值，不引入前瞻延迟，也不估算真峰值。传入 `velsonic.Limiter{}` 关闭。均衡和限幅默认都关闭。
 - `analysis.NewSpectrum(n)` 创建可复用的 Hann 窗 FFT，`n` 为 8 至 65536 的二次幂。`Amplitudes(dst, pcm, channels, channel)` 从交错 PCM 中选择一个声道，输出 `n/2+1` 个线性幅值，第 `k` 个频点对应 `k*采样率/n` Hz。
@@ -113,6 +122,14 @@ defer engine.Close()
 - `Status().Position` 只跟随实际呈现的有效音频。静音样本计时，欠载补零不计时。`Changes()` 合并状态通知，收到后读取 `Status()`；异步处理时核对 `Generation`，只在当前操作进入 `Ended` 时自动切歌。
 - 单音源实现 `Seeker` 时可用 `SeekFrame`。返回 `nil` 只表示已受理；调用会先中断并等待上一轮工作线程退出，实际定位异步执行。从 `Idle` 定位也会启动播放。定位重建处理管线，保留暂停状态；旧音频呈现完毕且定位成功后才显示新位置。定位失败不从未知位置恢复。
 - `Options.Following` 接收预先确定的连续音源，要求独立游标、相同采样率、声道数和布局。引擎预读下一轨首块，跨轨共享滤波器和时钟。进度按整段累计，暂不支持跨轨定位。
+
+### 动态切歌
+
+下一首尚未确定时，给它单独创建 `Player`，调用 `next.Prepare()` 在暂停状态预读。通过 `Changes()` 检查 `Status().Ready` 和错误，随后调用 `current.Chain(next)`，不要再在 `current` 的 `Ended` 回调中启动下一首。
+
+- 上一首正常读完且缓冲耗尽后，下一首可以直接填充本次输出剩余的帧。两首可用不同采样率，各自的进度与结束仍以设备呈现为准。若下一首未就绪或源未及时返回 EOF，可能出现空隙。需要跨轨共享滤波历史时使用 `Following`。
+- 同一引擎内可以替换后继，`current.Chain(nil)` 撤销尚未执行的衔接。`ErrChain` 表示状态不允许或切换点已过。定位任一播放器、手动播放或暂停下一首都会使原挂接失效。不会撤回已经提交的帧。
+- `Chain` 不转移所有权，错误不会触发衔接。应用仍需对每个播放器调用 `Stop` 并释放游标。
 
 ## PCM 约定
 
