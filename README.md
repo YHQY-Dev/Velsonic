@@ -2,14 +2,14 @@
 
 Velsonic 是一个面向 Go 应用的纯 Go 音频播放引擎，负责将解码后的 PCM 渲染到音频设备。它不依赖 CGO、特定解码器或 UI 框架。
 
-**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，支持 Windows amd64 / arm64 的 WASAPI 共享模式，也可用模拟设备进行跨平台测试。
+**当前处于开发阶段。** 播放引擎通过 `Device` 接入输出端，支持 Windows amd64 / arm64 的 WASAPI 共享与独占模式，也可用模拟设备进行跨平台测试。
 
 ## 功能
 
 - `velsonic`：一个 `Engine` 管理一条设备时间线。多个 `Player` 独立读取、预缓冲、重采样和应用声道矩阵及 ReplayGain，输出端只混合已就绪的帧。支持暂停、恢复、停止、平滑音量调节和可选的帧级定位。
 - `velsonic/wasapi`：枚举输出设备，以事件驱动方式提交音频，通过 `IAudioClock` 和队列余量跟踪呈现进度，支持跟随默认设备或指定端点。
 - `velsonic/manual`：用 `Pull` 提交混音结果，用 `Advance` 单独推进已呈现帧数。无需声卡或定时器，可模拟输出延迟和设备故障。
-- `velsonic/analysis`：计算综合响度和波形包络，无需创建播放器或打开设备。
+- `velsonic/analysis`：计算综合响度、波形包络和单声道频谱，无需创建播放器或打开设备。
 
 ## 职责边界
 
@@ -36,9 +36,30 @@ defer engine.Close()
 ```
 
 - `wasapi.Devices()` 返回当前活动输出端点。用 `device.Switch(id)` 切到指定端点，`device.Switch("")` 恢复跟随默认设备。默认端点每 500 ms 检查一次，不修改系统设置。
-- `device.Format()` 在引擎生命周期内固定。音源声道数或布局与其不同时须提供 `Options.Matrix`。切换后的设备格式差异由 Windows 共享模式转换。`device.Info()` 报告最近启动的端点、缓冲帧数、驱动延迟和 MMCSS 状态。
+- `device.Format()` 在引擎生命周期内固定。音源声道数或布局与其不同时须提供 `Options.Matrix`。共享模式下，切换后的设备格式差异由 Windows 转换。独占模式要求目标端点支持原格式。`device.Info()` 报告最近启动的端点、缓冲帧数、驱动延迟和 MMCSS 状态。
 - 设备失效时保留尚未确认呈现的帧，按原选择策略重连，约 5 秒仍未恢复则结束引擎并通过 `Engine.Close()` 返回错误。指定端点不会自动改播到其他声卡。切换或断开可能短暂停顿；若末次时钟不可读，少量音频可能重复。
 - 默认测试不打开声卡。在 Windows 上设置 `VELSONIC_WASAPI_TEST=1` 再运行 `go test ./test -run TestWASAPISilent -count=1 -v`，可用静音 PCM 验证真实设备播放和切换。
+
+### 独占模式
+
+用以下调用替代 `wasapi.Open("")`。`OpenExclusive` 仅探测格式；`NewEngine` 才申请独占，可能影响其他应用的声音。使用完毕调用 `Engine.Close()` 释放设备。
+
+```go
+device, err := wasapi.OpenExclusive("", wasapi.ExclusiveOptions{
+    SampleRate: 48000, ChannelMask: 3, // FL FR
+    Encoding: wasapi.PCM16,
+})
+```
+
+- `Encoding` 支持 `Float32`、`PCM16`、`PCM24`、`PCM24In32`、`PCM32`。`Period` 为零时用驱动默认周期。独占输出按整缓冲事件写入，遇到对齐要求时重建客户端。
+- 不自动切换编码或退回共享模式。可用 `errors.Is` 区分 `wasapi.ErrUnsupported`、`wasapi.ErrBusy`、`wasapi.ErrExclusiveDisabled`。引擎内部始终是 `float32`，整数输出在末端舍入、饱和，不保证逐位无损。
+- 共享测试开关只额外探测独占格式。确认可以临时占用声卡后，设置 `VELSONIC_WASAPI_EXCLUSIVE_TEST=1`，运行 `go test ./test -run TestWASAPIExclusiveSilent -count=1 -v`。可通过 `VELSONIC_WASAPI_ENDPOINT` 指定端点。
+
+## 音频处理与分析
+
+- `Options.Equalizer` 接收最多 32 个 `EQBand{Frequency, Q, GainDB}`，中心频率以 Hz 为单位，低于设备采样率的一半。工作线程在重采样后处理，跨轨保留滤波历史，定位时重置。
+- `engine.SetLimiter(velsonic.Limiter{Ceiling: 0.95, Release: 100*time.Millisecond})` 在混音后按帧联动各声道限制样本峰值，不引入前瞻延迟，也不估算真峰值。传入 `velsonic.Limiter{}` 关闭。均衡和限幅默认都关闭。
+- `analysis.NewSpectrum(n)` 创建可复用的 Hann 窗 FFT，`n` 为 8 至 65536 的二次幂。`Amplitudes(dst, pcm, channels, channel)` 从交错 PCM 中选择一个声道，输出 `n/2+1` 个线性幅值，第 `k` 个频点对应 `k*采样率/n` Hz。
 
 ## 播放与进度
 
