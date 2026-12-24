@@ -19,15 +19,36 @@ func (continuous) Read(p []float32) (int, error) {
 }
 
 func BenchmarkResampleStereo(b *testing.B) {
-	benchmarkStereo(b, 48000)
+	b.Run("Balanced/up", func(b *testing.B) { benchmarkStereo(b, 48000, Balanced) })
+	b.Run("High/up", func(b *testing.B) { benchmarkStereo(b, 48000, High) })
+	b.Run("Balanced/down", func(b *testing.B) { benchmarkStereo(b, 32000, Balanced) })
+	b.Run("High/down", func(b *testing.B) { benchmarkStereo(b, 32000, High) })
 }
 
 func BenchmarkPassthroughStereo(b *testing.B) {
-	benchmarkStereo(b, 44100)
+	benchmarkStereo(b, 44100, Balanced)
 }
 
-func benchmarkStereo(b *testing.B, rate int) {
-	out, err := New(continuous{}, rate, nil, 1)
+func BenchmarkSeekStereo(b *testing.B) {
+	for name, q := range map[string]Quality{"Balanced": Balanced, "High": High} {
+		b.Run(name, func(b *testing.B) {
+			// Warm the coefficient cache before timing reconstruction after seek.
+			if _, err := NewWithQuality(continuous{}, 48000, nil, 1, q); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := NewWithQuality(continuous{}, 48000, nil, 1, q); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func benchmarkStereo(b *testing.B, rate int, quality Quality) {
+	out, err := NewWithQuality(continuous{}, rate, nil, 1, quality)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -6,7 +6,6 @@ package resample
 import (
 	"context"
 	"io"
-	"math"
 
 	"github.com/YHQY-Dev/velsonic/internal/mixer"
 	"github.com/YHQY-Dev/velsonic/internal/pcm"
@@ -15,26 +14,27 @@ import (
 // Output reads interleaved float samples. Discard it and construct a new
 // Output after repositioning the decoder; filtering uses input lookahead.
 type Output struct {
+	table
 	src                   pcm.Source
 	layout                string
 	in, out, rate, target int
 	mix                   mixer.Matrix
 	input                 []float32
 	ring                  []float64
-	taps, blend           []float64
-	radius, phases        int
+	ringFrames            int64
+	blend                 []float64
 	filled, center, phase int64
 	pending               []float32
 	frame                 []float32
 	terminal              error
 }
 
-// New adapts a decoder at its current position. Matrix rows correspond to
-// output channels, columns to input channels. Nil preserves channel order.
-// Use gain=1 for unity.
+// NewWithQuality adapts a decoder at its current position.
+// Matrix rows correspond to output channels, columns to input channels.
+// Nil preserves channel order. Use gain=1 for unity.
 // The supported rate ratio is 1/8 to 8. Output is not clipped.
-func New(src pcm.Source, rate int, matrix [][]float64, gain float64) (*Output, error) {
-	if src == nil {
+func NewWithQuality(src pcm.Source, rate int, matrix [][]float64, gain float64, quality Quality) (*Output, error) {
+	if src == nil || quality > High {
 		return nil, pcm.ErrFormat
 	}
 	info := src.Info()
@@ -56,13 +56,17 @@ func New(src pcm.Source, rate int, matrix [][]float64, gain float64) (*Output, e
 		return d, nil
 	}
 	if r != rate {
-		d.filter()
+		d.table = *filters.get(r, rate, quality)
+		if d.interpolate {
+			d.blend = make([]float64, d.width)
+		}
 	} else {
-		d.phases = 1
-		d.taps = []float64{1}
+		d.table = table{phases: 1, width: 1, taps: []float64{1}}
 	}
 	d.frame = make([]float32, d.out)
-	d.ring = make([]float64, (2*d.radius+257)*d.out)
+	d.ringFrames = int64(d.width + 256)
+	// Mirror the prefix so even a wrapping convolution has contiguous input.
+	d.ring = make([]float64, (int(d.ringFrames)+d.width-1)*d.out)
 	return d, nil
 }
 
@@ -70,47 +74,6 @@ func New(src pcm.Source, rate int, matrix [][]float64, gain float64) (*Output, e
 // cursor may already have advanced. An explicit matrix defines new channels.
 func (d *Output) Info() pcm.Format {
 	return pcm.Format{SampleRate: d.target, Channels: d.out, Layout: d.layout, TotalFrames: -1}
-}
-
-// A symmetric Blackman-windowed sinc, widened for decimation. Exact rational
-// stepping avoids duration drift; common ratios have one row per phase.
-func (d *Output) filter() {
-	a, b := d.rate, d.target
-	for b != 0 {
-		a, b = b, a%b
-	}
-	d.phases = d.target / a
-	if d.phases > 1024 {
-		d.phases = 1024
-	}
-	scale := math.Min(1, float64(d.target)/float64(d.rate))
-	d.radius = int(math.Ceil(64 / scale))
-	cut := 0.95 * scale
-	width := 2*d.radius + 1
-	if d.target/a > d.phases {
-		d.blend = make([]float64, width)
-	}
-	d.taps = make([]float64, width*(d.phases+1))
-	for i := 0; i <= d.phases; i++ {
-		row := d.taps[i*width : (i+1)*width]
-		sum := 0.0
-		for j := range row {
-			x := float64(j-d.radius) - float64(i)/float64(d.phases)
-			if math.Abs(x) >= float64(d.radius) {
-				continue
-			}
-			v := cut
-			if x != 0 {
-				v = math.Sin(math.Pi*cut*x) / (math.Pi * x)
-			}
-			w := math.Pi * x / float64(d.radius)
-			row[j] = v * (0.42 + 0.5*math.Cos(w) + 0.08*math.Cos(2*w))
-			sum += row[j]
-		}
-		for j := range row {
-			row[j] /= sum
-		}
-	}
 }
 
 func (d *Output) readInput() []float32 {
@@ -138,12 +101,36 @@ func (d *Output) readInput() []float32 {
 
 func (d *Output) fill() {
 	block := d.readInput()
+	if d.mix.Identity() {
+		// Convert contiguous runs rather than applying an identity matrix
+		// and dividing the frame index for every sample.
+		for len(block) > 0 {
+			pos := int(d.filled%d.ringFrames) * d.out
+			end := int(d.ringFrames) * d.out
+			n := min(end-pos, len(block))
+			dst := d.ring[pos : pos+n]
+			for i, x := range block[:n] {
+				dst[i] = float64(x)
+			}
+			if pos < (d.width-1)*d.out {
+				copy(d.ring[end+pos:], dst)
+			}
+			d.filled += int64(n / d.out)
+			block = block[n:]
+		}
+		return
+	}
 	for off := 0; off < len(block); off += d.in {
-		dst := int(d.filled%int64(len(d.ring)/d.out)) * d.out
-		d.mix.Apply(d.ring[dst:dst+d.out], block[off:off+d.in])
+		pos := int(d.filled % d.ringFrames)
+		dst := d.ring[pos*d.out : (pos+1)*d.out]
+		d.mix.Apply(dst, block[off:off+d.in])
+		if pos < d.width-1 {
+			copy(d.ring[(int(d.ringFrames)+pos)*d.out:], dst)
+		}
 		d.filled++
 	}
 }
+
 func (d *Output) next() error {
 	if d.ring == nil {
 		if d.terminal != nil {
@@ -163,7 +150,7 @@ func (d *Output) next() error {
 	if d.center >= d.filled {
 		return d.terminal
 	}
-	width := 2*d.radius + 1
+	width := d.width
 	phase := d.phase * int64(d.phases)
 	index := int(phase / int64(d.target))
 	row := d.taps[index*width : (index+1)*width]
@@ -176,52 +163,56 @@ func (d *Output) next() error {
 		}
 		row = d.blend
 	}
-	first := d.center - int64(d.radius)
-	size := int64(len(d.ring) / d.out)
-	if d.out == 2 && first >= 0 && first+int64(width) <= d.filled {
-		pos := int(first%size) * 2
-		var l, r float64
-		for _, w := range row {
-			l += w * d.ring[pos]
-			r += w * d.ring[pos+1]
-			pos += 2
-			if pos == len(d.ring) {
-				pos = 0
-			}
-		}
-		d.frame[0], d.frame[1] = pcm.Finite(float32(l)), pcm.Finite(float32(r))
-	} else {
-		for ch := range d.frame {
-			v := 0.0
-			if first >= 0 && first+int64(width) <= d.filled {
-				// Interior windows wrap at most once. Avoid a division per tap.
-				pos := int(first%size)*d.out + ch
-				for _, w := range row {
-					v += d.ring[pos] * w
-					pos += d.out
-					if pos >= len(d.ring) {
-						pos = ch
-					}
-				}
-			} else {
-				for i, w := range row {
-					pos := first + int64(i)
-					if pos < 0 {
-						pos = 0
-					} else if pos >= d.filled {
-						pos = d.filled - 1
-					}
-					v += d.ring[int(pos%size)*d.out+ch] * w
-				}
-			}
-			d.frame[ch] = pcm.Finite(float32(v))
-		}
-	}
+	d.convolve(d.center+int64(d.radius-width+1), row)
 	d.phase += int64(d.rate)
 	d.center += d.phase / int64(d.target)
 	d.phase %= int64(d.target)
 	d.pending = d.frame
 	return nil
+}
+
+func (d *Output) convolve(first int64, row []float64) {
+	if first < 0 || first+int64(len(row)) > d.filled {
+		// Extend the first and last frames at stream boundaries.
+		for ch := range d.frame {
+			var v float64
+			for i, w := range row {
+				pos := min(max(first+int64(i), 0), d.filled-1)
+				v += d.ring[int(pos%d.ringFrames)*d.out+ch] * w
+			}
+			d.frame[ch] = pcm.Finite(float32(v))
+		}
+		return
+	}
+	start := int(first%d.ringFrames) * d.out
+	x := d.ring[start : start+len(row)*d.out]
+	if d.out == 2 {
+		var l, r float64
+		if d.phases == 1 && d.width > 1 {
+			// Integer decimation has only a symmetric zero-phase kernel.
+			mid := len(row) / 2
+			l, r = row[mid]*x[2*mid], row[mid]*x[2*mid+1]
+			for i, w := range row[:mid] {
+				j := len(x) - 2 - 2*i
+				l += w * (x[2*i] + x[j])
+				r += w * (x[2*i+1] + x[j+1])
+			}
+		} else {
+			for i, w := range row {
+				l += w * x[2*i]
+				r += w * x[2*i+1]
+			}
+		}
+		d.frame[0], d.frame[1] = pcm.Finite(float32(l)), pcm.Finite(float32(r))
+		return
+	}
+	for ch := range d.frame {
+		var v float64
+		for i, w := range row {
+			v += x[i*d.out+ch] * w
+		}
+		d.frame[ch] = pcm.Finite(float32(v))
+	}
 }
 
 // InputFrames counts complete frames fetched, including filter lookahead.
@@ -238,6 +229,10 @@ func (d *Output) read(p []float32, short bool) (int, error) {
 		if len(d.pending) == 0 {
 			if short && n > 0 && d.terminal == nil && d.filled <= d.center+int64(d.radius) {
 				break
+			}
+			if d.width == 4 && d.out == 2 && !d.interpolate && d.center > 0 && d.center+2 < d.filled && len(p)-n >= 2 {
+				n += d.cubicStereo(p[n:])
+				continue
 			}
 			if e := d.next(); e != nil {
 				return n, e
