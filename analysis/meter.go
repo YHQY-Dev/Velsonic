@@ -23,7 +23,7 @@ type Meter struct {
 	filters                            [][2]biquad
 	blocks                             []float64
 	history                            [4]float64
-	energy, frameEnergy                float64
+	energy, frameEnergy, gatedSum      float64
 	channel, frames, step, slot, steps int
 	binWidth, binFrames                int
 	bin                                Peak
@@ -120,6 +120,7 @@ func (m *Meter) finishStep() {
 		e := sum / float64(4*m.step)
 		if loudness(e) > -70 {
 			m.blocks = append(m.blocks, e)
+			m.gatedSum += e
 		}
 	}
 }
@@ -138,12 +139,8 @@ func (m *Meter) Integrated() (float64, bool) {
 	if len(m.blocks) == 0 {
 		return math.Inf(-1), false
 	}
+	threshold := m.gatedSum / float64(len(m.blocks)) / 10
 	sum := 0.0
-	for _, v := range m.blocks {
-		sum += v
-	}
-	threshold := sum / float64(len(m.blocks)) / 10
-	sum = 0
 	count := 0
 	for _, v := range m.blocks {
 		if v > threshold {
