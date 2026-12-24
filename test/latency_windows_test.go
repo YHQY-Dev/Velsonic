@@ -141,21 +141,27 @@ func BenchmarkSharedStart(b *testing.B) {
 	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
 		b.Skip("requires a Windows render device")
 	}
-	for _, mode := range []string{"probe", "stereo", "parallel", "native"} {
+	modes := []string{"probe", "stereo", "parallel", "native"}
+	if os.Getenv("VELSONIC_WASAPI_LOW_LATENCY") == "1" {
+		modes = append(modes, "low")
+	}
+	for _, mode := range modes {
 		b.Run(mode, func(b *testing.B) {
 			var open, first time.Duration
 			for i := 0; i < b.N; i++ {
 				start := time.Now()
 				var d *wasapi.Device
 				var err error
-				if mode == "probe" || mode == "native" {
+				if mode == "low" {
+					d, err = wasapi.OpenLowLatency("")
+				} else if mode == "probe" || mode == "native" {
 					d, err = wasapi.Open("")
 				} else {
 					d, err = wasapi.OpenStereo("", 48000)
 				}
 				check(b, err)
 				create := v.NewEngine
-				if mode == "parallel" || mode == "native" {
+				if mode == "parallel" || mode == "native" || mode == "low" {
 					create = v.NewEngineAsync
 				}
 				e, err := create(d)
@@ -165,6 +171,9 @@ func BenchmarkSharedStart(b *testing.B) {
 				p := play(b, e, &silentSource{f, f.SampleRate * f.Channels}, v.Options{})
 				check(b, e.WaitStarted())
 				open += time.Since(start)
+				if i == 0 {
+					b.ReportMetric(float64(d.Info().PeriodFrames), "frames/period")
+				}
 				for p.Status().Position == 0 {
 					if time.Since(start) > 3*time.Second {
 						e.Close()

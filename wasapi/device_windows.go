@@ -17,6 +17,7 @@ type Info struct {
 	ID           string
 	Default      bool // following the multimedia default
 	BufferFrames int
+	PeriodFrames int // negotiated low-latency period, zero for other modes
 	Latency      time.Duration
 	MMCSS        bool
 	Exclusive    bool
@@ -32,6 +33,7 @@ type request struct {
 type Device struct {
 	wave            wave
 	exclusive       bool
+	lowLatency      bool
 	options         ExclusiveOptions
 	format          v.Format
 	id              string

@@ -27,6 +27,7 @@ func mmcss() uintptr {
 }
 
 type stream struct {
+	period                uint32
 	client, render, clock *object
 	event                 syscall.Handle
 	id                    string
@@ -82,6 +83,10 @@ func (s *stream) init(dev *object, d *Device) error {
 	w := d.wave
 	if s.exclusive {
 		if err := s.initExclusive(dev, w, d.options.Period); err != nil {
+			return err
+		}
+	} else if d.lowLatency {
+		if err := s.initLowLatency(&w); err != nil {
 			return err
 		}
 	} else {
