@@ -20,12 +20,14 @@ type Engine struct {
 	limit           int
 	active          atomic.Pointer[roster]
 	mu              sync.Mutex
+	links           sync.Mutex // serializes control operations involving two players
 	closed          bool
 	done            chan struct{}
 	shutdownRequest chan error
 	err             error
 	limiter         atomic.Pointer[limiterSettings]
 	// Output thread only.
+	tick                 uint64
 	envelope             float64
 	submitted, presented int64
 	scratch              []float32
@@ -77,8 +79,19 @@ func (e *Engine) output(dst []float32, presented int64) error {
 	}
 	e.presented = presented
 	clear(dst)
-	for _, p := range e.active.Load().players {
-		p.mix(dst, e.scratch[:len(dst)], e.submitted, presented)
+	e.tick++
+	list := e.active.Load().players
+	for _, p := range list {
+		if p.mixedTick == e.tick {
+			continue
+		}
+		link, at := p.mix(dst, e.submitted, presented, nil)
+		// A successor may precede or follow its predecessor in the snapshot.
+		// Walk iteratively, bounded even during concurrent queue edits.
+		for remaining := len(list); link != nil && remaining > 0; remaining-- {
+			start := int(at-e.submitted) * ch
+			link, at = link.player.mix(dst[start:], at, presented, link.token)
+		}
 	}
 	e.limitMix(dst)
 	e.submitted += int64(frames)

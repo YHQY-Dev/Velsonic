@@ -69,7 +69,7 @@ func (p *Player) Status() Status {
 			}
 		case !s.Positioned():
 			st.State = Seeking
-		case p.paused.Load():
+		case p.gate.Load() != nil:
 			st.State = Paused
 		case !st.Ready:
 			st.State = Buffering

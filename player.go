@@ -26,13 +26,14 @@ type Player struct {
 	failure    error
 	current    atomic.Pointer[operation]
 	mixing     atomic.Bool
-	paused     atomic.Bool
+	gate       atomic.Pointer[pauseToken]
 	volume     atomic.Uint32
 	position   atomic.Int64
 	underruns  atomic.Uint64
 	// Output thread only; survives operation changes until old audio is heard.
-	timeline clock.Timeline
-	tail     int64
+	timeline  clock.Timeline
+	tail      int64
+	mixedTick uint64
 }
 
 type operation struct {
@@ -40,6 +41,7 @@ type operation struct {
 	base, previous, first int64
 	ended, starved        atomic.Bool
 	reset                 atomic.Bool
+	next                  atomic.Pointer[handoff]
 	// Output thread only.
 	activated bool
 	offset    int64
@@ -71,9 +73,9 @@ func (p *Player) Play() error {
 	op := p.current.Load()
 	if op == nil {
 		p.start(0, nil)
-	} else if p.paused.Load() {
+	} else if p.gate.Load() != nil {
 		op.reset.Store(true)
-		p.paused.Store(false)
+		p.gate.Store(nil)
 		p.notify()
 	}
 	return nil
@@ -94,7 +96,7 @@ func (p *Player) Pause() error {
 	if p.stopped {
 		return ErrStopped
 	}
-	if p.current.Load() != nil && !p.paused.Swap(true) {
+	if p.current.Load() != nil && p.gate.Swap(new(pauseToken)) == nil {
 		p.quiesce()
 		p.notify()
 	}
@@ -119,6 +121,9 @@ func (p *Player) SeekFrame(frame int64) error {
 		return ErrFrame
 	}
 	p.detach()
+	if p.gate.Load() != nil {
+		p.gate.Store(new(pauseToken))
+	}
 	p.start(frame, func() error { return s.SeekFrame(frame) })
 	return nil
 }
