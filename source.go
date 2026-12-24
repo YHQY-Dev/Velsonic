@@ -1,17 +1,12 @@
 // Package velsonic renders borrowed interleaved float32 PCM sources.
 package velsonic
 
-import (
-	"errors"
-	"github.com/YHQY-Dev/velsonic/internal/pcm"
-)
+import "github.com/YHQY-Dev/velsonic/internal/pcm"
 
-var (
-	ErrFormat      = pcm.ErrFormat
-	ErrNotSeekable = errors.New("velsonic: seeking unavailable")
-	ErrFrame       = errors.New("velsonic: frame out of bounds")
-	ErrStopped     = errors.New("velsonic: stopped")
-)
+// Interrupt must wake all reads and seeks (including prefetch) and keep
+// subsequent calls unblocked until release, called after the workers exit.
+// It must not re-enter player controls. Only bounded sources may omit it.
+type Interrupt func() (release func())
 
 // Format is fixed for a source. Layout is an ordered channel description
 // (e.g. "FL FR"); empty means unknown. TotalFrames is -1 if unknown.

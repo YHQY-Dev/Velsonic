@@ -1,0 +1,71 @@
+package velsonic
+
+import (
+	"slices"
+
+	"github.com/YHQY-Dev/velsonic/internal/mixer"
+	"github.com/YHQY-Dev/velsonic/internal/worker"
+)
+
+// Options configures one player. Frame counts below are in device frames.
+type Options struct {
+	// Following tracks are borrowed immediately, in order. They share one
+	// filter and clock. Each track must have its own independent cursor.
+	Following []Source
+	Interrupt Interrupt
+	// Matrix rows are device channels; columns are input channels. Nil
+	// requires identical channel counts and ordered layout descriptions.
+	Matrix     [][]float64
+	ReplayGain ReplayGain
+	// Zero selects a 100 ms ring and a quarter-ring initial/recovery waterline.
+	BufferFrames, PrebufferFrames int
+	// Volume changes ramp over 5 ms by default. FadeIn also ramps on start,
+	// seek, resume and recovery. Set RampFrames to 1 for immediate changes.
+	RampFrames int
+	FadeIn     bool
+}
+
+const maxFrames = 1 << 20
+
+func configure(src Source, opt Options, device Format) (worker.Config, Format, error) {
+	var c worker.Config
+	if src == nil {
+		return c, Format{}, ErrFormat
+	}
+	f := src.Info()
+	if !f.Valid() || f.SampleRate > 768000 || f.SampleRate > 8*device.SampleRate || device.SampleRate > 8*f.SampleRate {
+		return c, f, ErrFormat
+	}
+	c.Sources = append([]Source{src}, opt.Following...)
+	for _, s := range c.Sources[1:] {
+		if s == nil {
+			return c, f, ErrFormat
+		}
+		other := s.Info()
+		if !other.Valid() || other.SampleRate != f.SampleRate || other.Channels != f.Channels || other.Layout != f.Layout {
+			return c, f, ErrFormat
+		}
+	}
+	c.Gain = opt.ReplayGain.multiplier()
+	m, err := mixer.New(f.Channels, opt.Matrix, c.Gain)
+	if err != nil || m.Channels() != device.Channels || (opt.Matrix == nil && f.Layout != device.Layout) {
+		return c, f, ErrFormat
+	}
+	c.Matrix = slices.Clone(opt.Matrix)
+	for i, row := range c.Matrix {
+		c.Matrix[i] = slices.Clone(row)
+	}
+	c.Rate, c.Channels = device.SampleRate, device.Channels
+	c.Capacity, c.Prebuffer = opt.BufferFrames, opt.PrebufferFrames
+	if c.Capacity == 0 {
+		c.Capacity = max(1, c.Rate/10)
+	}
+	if c.Prebuffer == 0 {
+		c.Prebuffer = max(1, c.Capacity/4)
+	}
+	if c.Capacity < 1 || c.Capacity > maxFrames || c.Prebuffer < 1 || c.Prebuffer > c.Capacity || opt.RampFrames < 0 || opt.RampFrames > maxFrames {
+		return c, f, ErrFormat
+	}
+	c.Interrupt = opt.Interrupt
+	return c, f, nil
+}
