@@ -5,7 +5,16 @@ import (
 
 	"github.com/YHQY-Dev/velsonic/internal/dsp"
 	"github.com/YHQY-Dev/velsonic/internal/mixer"
+	"github.com/YHQY-Dev/velsonic/internal/resample"
 	"github.com/YHQY-Dev/velsonic/internal/worker"
+)
+
+// Quality selects the resampling filter. Equal rates always bypass it.
+type Quality = resample.Quality
+
+const (
+	Balanced = resample.Balanced // cubic upsampling, low-pass sinc downsampling
+	High     = resample.High     // windowed sinc in both directions
 )
 
 // Options configures one player. Frame counts below are in device frames.
@@ -13,6 +22,7 @@ type Options struct {
 	// Following tracks are borrowed immediately, in order. They share one
 	// filter and clock. Each track must have its own independent cursor.
 	Following []Source
+	Quality   Quality
 	Interrupt Interrupt
 	// Matrix rows are device channels; columns are input channels. Nil
 	// requires identical channel counts and ordered layout descriptions.
@@ -32,7 +42,8 @@ const maxFrames = 1 << 20
 
 func configure(src Source, opt Options, device Format) (worker.Config, Format, error) {
 	var c worker.Config
-	if src == nil {
+	c.Quality = opt.Quality
+	if src == nil || opt.Quality > High {
 		return c, Format{}, ErrFormat
 	}
 	f := src.Info()

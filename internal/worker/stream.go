@@ -11,9 +11,12 @@ import (
 	"github.com/YHQY-Dev/velsonic/internal/dsp"
 	"github.com/YHQY-Dev/velsonic/internal/pcm"
 	"github.com/YHQY-Dev/velsonic/internal/render"
+	"github.com/YHQY-Dev/velsonic/internal/resample"
 )
 
 type Config struct {
+	Quality                             resample.Quality
+	ring                                *buffer.Ring
 	EQ                                  dsp.Plan
 	Sources                             []pcm.Source
 	Rate, Channels, Capacity, Prebuffer int
@@ -21,6 +24,11 @@ type Config struct {
 	Gain                                float64
 	Interrupt                           func() func()
 	Notify                              chan struct{}
+}
+
+// Release drops the player's retained storage after its final join.
+func (cfg *Config) Release() {
+	cfg.Sources, cfg.Interrupt, cfg.ring = nil, nil, nil
 }
 
 type Stream struct {
@@ -36,14 +44,20 @@ type Stream struct {
 	err                         error // published by finished
 }
 
-func Start(cfg Config, seek func() error) *Stream {
+// Start reuses only the sample storage. The previous stream must already
+// be detached from the device and joined; DSP state is always per operation.
+func (cfg *Config) Start(seek func() error) *Stream {
 	ctx, cancel := context.WithCancel(context.Background())
-	// Dimensions have been checked at player construction.
-	ring, err := buffer.New(cfg.Capacity, cfg.Channels)
-	if err != nil {
-		panic(err)
+	if cfg.ring == nil {
+		ring, err := buffer.New(cfg.Capacity, cfg.Channels)
+		if err != nil {
+			panic(err)
+		} // dimensions validated at construction
+		cfg.ring = ring
+	} else {
+		cfg.ring.Reset()
 	}
-	s := &Stream{ring: ring, cfg: cfg, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	s := &Stream{ring: cfg.ring, cfg: *cfg, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
 	s.positioned.Store(seek == nil)
 	go s.run(ctx, seek)
 	return s
@@ -98,7 +112,7 @@ func (s *Stream) run(ctx context.Context, seek func() error) {
 }
 func (s *Stream) pump(ctx context.Context, group *sync.WaitGroup) error {
 	c := s.cfg
-	out, err := render.New(inputs(ctx, c.Sources, group), c.Rate, c.Matrix, c.Gain)
+	out, err := render.New(inputs(ctx, c.Sources, group), c.Rate, c.Matrix, c.Gain, c.Quality)
 	if err != nil {
 		return err
 	}

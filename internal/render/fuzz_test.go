@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/YHQY-Dev/velsonic/internal/pcm"
+	"github.com/YHQY-Dev/velsonic/internal/resample"
 )
 
 type fragmented struct {
@@ -30,6 +31,7 @@ func FuzzGaplessChunks(f *testing.F) {
 	f.Add([]byte{}, uint8(0), uint8(0), uint8(0), false)
 	f.Add([]byte{1, 2, 3, 4, 5, 6, 7}, uint8(1), uint8(0), uint8(1), true)
 	f.Add(make([]byte, 1030), uint8(200), uint8(254), uint8(2), false)
+	f.Add(make([]byte, 1030), uint8(20), uint8(7), uint8(6), true)
 	f.Fuzz(func(t *testing.T, data []byte, cut, chunk, mode uint8, separate bool) {
 		data = data[:min(len(data), 2048)]
 		samples := make([]float32, len(data))
@@ -40,7 +42,7 @@ func FuzzGaplessChunks(f *testing.F) {
 		rate := [...]int{48000, 32000, 64000, 96000}[mode%4]
 		frames := (len(samples)/2*rate + 47999) / 48000
 		drain := func(block int, tracks ...pcm.Source) []float32 {
-			out, err := New(tracks, rate, nil, 1)
+			out, err := New(tracks, rate, nil, 1, resample.Quality(mode>>2&1))
 			if err != nil {
 				t.Fatal(err)
 			}

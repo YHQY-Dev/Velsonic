@@ -54,7 +54,7 @@ func (p *Player) notify() {
 }
 func (p *Player) start(base int64, seek func() error) {
 	p.generation++
-	op := &operation{stream: worker.Start(p.cfg, seek), base: base, previous: p.tail}
+	op := &operation{stream: p.cfg.Start(seek), base: base, previous: p.tail}
 	op.reset.Store(true)
 	p.current.Store(op)
 	p.notify()
@@ -156,8 +156,7 @@ func (p *Player) stop(cause error) {
 	p.failure = cause
 	p.generation++
 	p.detach()
-	p.cfg.Sources = nil
-	p.cfg.Interrupt = nil
+	p.cfg.Release()
 	p.engine.remove(p)
 	close(p.cfg.Notify)
 }

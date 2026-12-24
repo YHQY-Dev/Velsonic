@@ -12,7 +12,7 @@ import (
 
 // New uses the original rate when rate is zero. For unknown layouts the
 // caller must verify that channel order is consistent across the inputs.
-func New(tracks []pcm.Source, rate int, matrix [][]float64, gain float64) (*resample.Output, error) {
+func New(tracks []pcm.Source, rate int, matrix [][]float64, gain float64, quality resample.Quality) (*resample.Output, error) {
 	if len(tracks) == 0 || tracks[0] == nil {
 		return nil, pcm.ErrFormat
 	}
@@ -37,7 +37,7 @@ func New(tracks []pcm.Source, rate int, matrix [][]float64, gain float64) (*resa
 	if rate == 0 {
 		rate = f.SampleRate
 	}
-	out, err := resample.New(src, rate, matrix, gain)
+	out, err := resample.NewWithQuality(src, rate, matrix, gain, quality)
 	if err != nil {
 		return nil, err
 	}

@@ -29,6 +29,13 @@ func New(frames, channels int) (*Ring, error) {
 	return &Ring{data: make([]float32, frames*channels), channels: channels, capacity: frames}, nil
 }
 
+// Reset discards all pending frames after the producer and consumer have
+// both quiesced. No sample can be read again before it is overwritten.
+func (r *Ring) Reset() {
+	r.head.Store(0)
+	r.tail.Store(0)
+}
+
 // Cursors cover two laps. Equal cursors mean empty; one lap apart means
 // full. Explicit wrap keeps arbitrary capacities aligned indefinitely.
 func (r *Ring) distance(head, tail int) int {

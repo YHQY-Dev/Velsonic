@@ -15,7 +15,7 @@ func TestGaplessClock(t *testing.T) {
 	}
 	want := render(t, &samples{44100, 2, p}, 48000, nil)
 	tracks := []pcm.Source{&samples{44100, 2, p[:202]}, &samples{44100, 2, nil}, &samples{44100, 2, p[202:1980]}, &samples{44100, 2, p[1980:]}}
-	out, e := New(tracks, 48000, nil, 1)
+	out, e := New(tracks, 48000, nil, 1, 0)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -30,11 +30,11 @@ func TestGaplessClock(t *testing.T) {
 		}
 	}
 	tracks[1] = &samples{48000, 2, nil}
-	if _, e = New(tracks, 48000, nil, 1); e != pcm.ErrFormat {
+	if _, e = New(tracks, 48000, nil, 1, 0); e != pcm.ErrFormat {
 		t.Fatal(e)
 	}
 	tracks[1] = &samples{44100, 2, p[:1]}
-	out, e = New(tracks, 48000, nil, 1)
+	out, e = New(tracks, 48000, nil, 1, 0)
 	if e != nil {
 		t.Fatal(e)
 	}

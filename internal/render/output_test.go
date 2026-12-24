@@ -30,7 +30,7 @@ func (s *samples) Read(p []float32) (int, error) {
 }
 func render(t *testing.T, s *samples, rate int, mix [][]float64) []float32 {
 	t.Helper()
-	o, e := New([]pcm.Source{s}, rate, mix, 1)
+	o, e := New([]pcm.Source{s}, rate, mix, 1, 0)
 	if e != nil {
 		t.Fatal(e)
 	}
