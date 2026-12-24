@@ -50,13 +50,17 @@ func New(src pcm.Source, rate int, matrix [][]float64, gain float64) (*Output, e
 	if matrix == nil {
 		d.layout = info.Layout
 	}
+	d.input = make([]float32, 256*n)
+	if r == rate && mix.Identity() {
+		// Identity: the sanitized input block itself is the pending output.
+		return d, nil
+	}
 	if r != rate {
 		d.filter()
 	} else {
 		d.phases = 1
 		d.taps = []float64{1}
 	}
-	d.input = make([]float32, 256*n)
 	d.frame = make([]float32, d.out)
 	d.ring = make([]float64, (2*d.radius+257)*d.out)
 	return d, nil
@@ -109,7 +113,7 @@ func (d *Output) filter() {
 	}
 }
 
-func (d *Output) fill() {
+func (d *Output) readInput() []float32 {
 	used := 0
 	for {
 		n, e := pcm.Read(context.Background(), d.src, d.input[used:])
@@ -127,14 +131,32 @@ func (d *Output) fill() {
 	}
 	// Sanitize before matrix multiplication and filter history, not after:
 	// even a zero matrix weight propagates NaN to unrelated channels.
-	pcm.Sanitize(d.input[:used])
-	for off := 0; off+d.in <= used; off += d.in {
+	block := d.input[:used-used%d.in]
+	pcm.Sanitize(block)
+	return block
+}
+
+func (d *Output) fill() {
+	block := d.readInput()
+	for off := 0; off < len(block); off += d.in {
 		dst := int(d.filled%int64(len(d.ring)/d.out)) * d.out
-		d.mix.Apply(d.ring[dst:dst+d.out], d.input[off:off+d.in])
+		d.mix.Apply(d.ring[dst:dst+d.out], block[off:off+d.in])
 		d.filled++
 	}
 }
 func (d *Output) next() error {
+	if d.ring == nil {
+		if d.terminal != nil {
+			return d.terminal
+		}
+		d.pending = d.readInput()
+		if len(d.pending) == 0 {
+			return d.terminal
+		}
+		d.filled += int64(len(d.pending) / d.in)
+		d.center = d.filled
+		return nil
+	}
 	for d.terminal == nil && d.filled <= d.center+int64(d.radius) {
 		d.fill()
 	}
@@ -167,7 +189,7 @@ func (d *Output) next() error {
 				pos = 0
 			}
 		}
-		d.frame[0], d.frame[1] = float32(l), float32(r)
+		d.frame[0], d.frame[1] = pcm.Finite(float32(l)), pcm.Finite(float32(r))
 	} else {
 		for ch := range d.frame {
 			v := 0.0
@@ -192,7 +214,7 @@ func (d *Output) next() error {
 					v += d.ring[int(pos%size)*d.out+ch] * w
 				}
 			}
-			d.frame[ch] = float32(v)
+			d.frame[ch] = pcm.Finite(float32(v))
 		}
 	}
 	d.phase += int64(d.rate)

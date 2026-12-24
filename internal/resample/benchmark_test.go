@@ -19,7 +19,15 @@ func (continuous) Read(p []float32) (int, error) {
 }
 
 func BenchmarkResampleStereo(b *testing.B) {
-	out, err := New(continuous{}, 48000, nil, 1)
+	benchmarkStereo(b, 48000)
+}
+
+func BenchmarkPassthroughStereo(b *testing.B) {
+	benchmarkStereo(b, 44100)
+}
+
+func benchmarkStereo(b *testing.B, rate int) {
+	out, err := New(continuous{}, rate, nil, 1)
 	if err != nil {
 		b.Fatal(err)
 	}

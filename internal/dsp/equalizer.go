@@ -4,6 +4,8 @@ package dsp
 import (
 	"errors"
 	"math"
+
+	"github.com/YHQY-Dev/velsonic/internal/pcm"
 )
 
 var ErrConfig = errors.New("velsonic: invalid DSP configuration")
@@ -69,6 +71,6 @@ func (e *Equalizer) Process(samples []float32) {
 			h.z2 = b.b2*x - b.a2*y
 			x = y
 		}
-		samples[i] = float32(x)
+		samples[i] = pcm.Finite(float32(x))
 	}
 }

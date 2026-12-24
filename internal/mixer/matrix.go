@@ -28,6 +28,7 @@ func New(inputs int, rows [][]float64, gain float64) (Matrix, error) {
 		return Matrix{}, pcm.ErrFormat
 	}
 	m := Matrix{weights: make([]float64, inputs*len(rows)), channels: len(rows)}
+	identity := inputs == len(rows)
 	for i, row := range rows {
 		if len(row) != inputs {
 			return Matrix{}, pcm.ErrFormat
@@ -37,13 +38,20 @@ func New(inputs int, rows [][]float64, gain float64) (Matrix, error) {
 			if math.IsNaN(v) || math.IsInf(v, 0) {
 				return Matrix{}, pcm.ErrFormat
 			}
+			if (i == j && v != 1) || (i != j && v != 0) {
+				identity = false
+			}
 			m.weights[i*inputs+j] = v
 		}
+	}
+	if identity {
+		return Matrix{channels: inputs, gain: 1}, nil
 	}
 	return m, nil
 }
 
-func (m Matrix) Channels() int { return m.channels }
+func (m Matrix) Channels() int  { return m.channels }
+func (m Matrix) Identity() bool { return m.weights == nil && m.gain == 1 }
 
 // Apply writes a complete frame without clipping or quantizing before filtering.
 func (m Matrix) Apply(dst []float64, src []float32) {
