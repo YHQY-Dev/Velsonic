@@ -48,7 +48,7 @@ func TestInvalidPlayerOptions(t *testing.T) {
 			t.Fatal(opt, p, err)
 		}
 	}
-	if _, err := e.NewPlayer(b, v.Options{}); err != v.ErrFormat {
+	if _, err := e.NewPlayer(b, v.Options{}); err != v.ErrMatrixRequired {
 		t.Fatal(err)
 	}
 }

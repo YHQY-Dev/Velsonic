@@ -51,7 +51,10 @@ func configure(src Source, opt Options, device Format) (worker.Config, Format, e
 	}
 	c.Gain = opt.ReplayGain.multiplier()
 	m, err := mixer.New(f.Channels, opt.Matrix, c.Gain)
-	if err != nil || m.Channels() != device.Channels || (opt.Matrix == nil && f.Layout != device.Layout) {
+	if err == nil && opt.Matrix == nil && (f.Channels != device.Channels || f.Layout != device.Layout) {
+		return c, f, ErrMatrixRequired
+	}
+	if err != nil || m.Channels() != device.Channels {
 		return c, f, ErrFormat
 	}
 	c.Matrix = slices.Clone(opt.Matrix)

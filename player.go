@@ -12,6 +12,8 @@ import (
 )
 
 // Player controls one borrowed cursor or one fixed gapless sequence.
+// Methods are safe for concurrent use. Do not copy a Player or invoke its
+// controls from a source method, interrupt, or release callback.
 type Player struct {
 	engine     *Engine
 	cfg        worker.Config
@@ -100,7 +102,9 @@ func (p *Player) Pause() error {
 }
 
 // SeekFrame replaces the operation, preserving pause. The seek itself runs
-// asynchronously. Failure never resumes reading at an uncertain position.
+// asynchronously after the previous worker is interrupted and joined.
+// A nil return means accepted, not positioned. Failure never resumes reading
+// at an uncertain position. A seek from Idle also starts playback.
 func (p *Player) SeekFrame(frame int64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

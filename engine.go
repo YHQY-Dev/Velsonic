@@ -7,12 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/YHQY-Dev/velsonic/internal/backend"
 	"github.com/YHQY-Dev/velsonic/internal/clock"
 )
-
-// Device is the pull contract implemented by an output driver.
-type Device = backend.Device
 
 type roster struct{ players []*Player }
 
@@ -36,6 +32,7 @@ type Engine struct {
 }
 
 // NewEngine takes ownership of a valid, unopened device and starts it.
+// Validation failures leave it untouched. If Start fails, NewEngine closes it.
 func NewEngine(d Device) (*Engine, error) {
 	if d == nil {
 		return nil, ErrDevice
@@ -87,6 +84,10 @@ func (e *Engine) output(dst []float32, presented int64) error {
 	e.submitted += int64(frames)
 	return nil
 }
+
+// Format returns the immutable logical output format, including the channel
+// order required by NewPlayer. It does not change on endpoint replacement.
+func (e *Engine) Format() Format { return e.format }
 
 // NewPlayer borrows the current source cursor until Stop or Engine.Close.
 // Position starts at zero relative to that cursor; seeks use absolute frames.
