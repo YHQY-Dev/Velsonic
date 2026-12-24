@@ -1,0 +1,10 @@
+Velsonic
+
+Portions of the PCM rendering, ReplayGain, loudness analysis and related
+tests were adapted from the work of the Velora contributors (v1.4.0).
+https://github.com/YHQY-Dev/velora/tree/25c2595ec211e63ba84d8e07238fde9733789a4b
+
+Velsonic reorganized these components for its PCM source interface and
+modified channel layout validation and empty-read handling.
+
+Both projects are licensed under the Apache License, Version 2.0 (see LICENSE).
