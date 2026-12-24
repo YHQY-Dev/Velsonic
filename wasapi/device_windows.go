@@ -58,6 +58,21 @@ func Open(id string) (*Device, error) {
 	}
 	return newDevice(id, w), nil
 }
+
+// OpenStereo selects a fixed FL FR shared-mode mix bus without probing the
+// endpoint first. Start opens the endpoint once; Windows converts to the
+// endpoint format if necessary. Use Open to follow the native mix format.
+func OpenStereo(id string, rate int) (*Device, error) {
+	if rate < 1 || rate > 768000 {
+		return nil, v.ErrFormat
+	}
+	w, err := floatWave(uint32(rate), 2, 3)
+	if err != nil {
+		return nil, err
+	}
+	return newDevice(id, w), nil
+}
+
 func newDevice(id string, w wave) *Device {
 	return &Device{
 		wave: w, format: w.format(), id: id,
