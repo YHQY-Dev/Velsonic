@@ -8,6 +8,30 @@ import (
 	"unsafe"
 )
 
+func TestUnreliableClockDoesNotRetireFrames(t *testing.T) {
+	var clock, client [7]uintptr
+	var result uintptr = 1 // S_FALSE
+	clock[4] = syscall.NewCallback(func(_ uintptr, ticks *uint64, _ uintptr) uintptr { *ticks = 8; return result })
+	client[6] = syscall.NewCallback(func(_ uintptr, padding *uint32) uintptr { *padding = 2; return 0 })
+	for _, exclusive := range []bool{true, false} {
+		result = 1
+		s := stream{clock: &object{&clock[0]}, client: &object{&client[0]}, freq: 48000, frames: 8, exclusive: exclusive}
+		q := newQueue(16, 2)
+		q.sent, q.end = 8, 8
+		if err := s.update(&q, 48000); err != nil || q.heard != 0 || (!exclusive && s.padding != 2) {
+			t.Fatal(err, q.heard, s.padding)
+		}
+		result = 0
+		want := int64(6)
+		if exclusive {
+			want = 8
+		}
+		if err := s.update(&q, 48000); err != nil || q.heard != want {
+			t.Fatal(err, q.heard)
+		}
+	}
+}
+
 // Exercise the native ABI without acquiring an endpoint. The first client
 // requires alignment, the second must get equal duration and periodicity.
 func TestExclusiveAlignmentAndWrite(t *testing.T) {

@@ -147,8 +147,14 @@ func (s *stream) update(q *queue, rate uint32) error {
 	if err := result("GetPosition", hr); err != nil {
 		return err
 	}
+	// S_FALSE indicates an unreliable sample. Refresh padding for shared
+	// writes, but never use these ticks to retire queued PCM.
+	reliable := uint32(hr) == 0
 	// Exclusive event mode alternates full buffers, never partial padding.
 	if s.exclusive {
+		if !reliable {
+			return nil
+		}
 		return q.present(s.ticks, s.freq, rate, 0)
 	}
 	hr, _, _ = syscall.SyscallN(s.client.fn(6), s.client.addr(), uintptr(unsafe.Pointer(&s.padding)))
@@ -157,6 +163,9 @@ func (s *stream) update(q *queue, rate uint32) error {
 	}
 	if s.padding > s.frames {
 		return errTimeline
+	}
+	if !reliable {
+		return nil
 	}
 	return q.present(s.ticks, s.freq, rate, int(s.padding))
 }

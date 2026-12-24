@@ -162,6 +162,12 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 	var failed, resumed time.Time
 	for {
 		if active == nil {
+			// Only a recovery restarts the stability window. A successful
+			// user switch must not extend an earlier failure's retry budget.
+			if !resumed.IsZero() && time.Since(resumed) >= 2*time.Second {
+				failed = time.Time{}
+			}
+			resumed = time.Time{}
 			if fatal, ok := err.(rejected); ok {
 				return fatal.error
 			}
@@ -196,9 +202,6 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 			continue
 		case r = <-d.switches:
 		case <-poll.C:
-			if !failed.IsZero() && time.Since(resumed) > 2*time.Second {
-				failed = time.Time{}
-			}
 			if id != "" {
 				continue
 			}
@@ -238,7 +241,7 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 			changeErr = next.begin()
 			if changeErr == nil {
 				active = next
-				id, resumed = r.id, time.Now()
+				id = r.id
 				d.current.Store(&next.info)
 			} else {
 				err = changeErr
