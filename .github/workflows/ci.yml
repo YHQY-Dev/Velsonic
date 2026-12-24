@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        go: [stable]
+        include:
+          - os: ubuntu-latest
+            go: '1.22.x'
+          - os: windows-latest
+            go: '1.22.x'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go }}
+          cache: false
+      - run: go vet ./...
+      - run: go test -shuffle=on -timeout=90s ./...
+      - name: Cross-check Windows ARM64
+        if: matrix.os == 'windows-latest' && matrix.go == 'stable'
+        shell: bash
+        env:
+          GOARCH: arm64
+        run: |
+          go build ./...
+          go vet ./...
+
+  stability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+      - run: go test -race -shuffle=on -count=3 -timeout=3m ./...
+      - run: go test ./test -shuffle=on -cpu=1,4 -count=5 -timeout=2m
+      - run: go test ./internal/clock -run='^$' -fuzz=FuzzPosition -fuzztime=10s
+      - run: go test ./internal/render -run='^$' -fuzz=FuzzGaplessChunks -fuzztime=10s
+      - name: Coverage and benchmark report
+        run: |
+          go test -coverpkg=./... -coverprofile="$RUNNER_TEMP/coverage.out" ./...
+          go test -run='^$' -bench=. -benchmem -benchtime=250ms ./... > "$RUNNER_TEMP/bench.txt"
+          {
+            echo '```text'
+            go tool cover -func="$RUNNER_TEMP/coverage.out" | tail -1
+            grep '^Benchmark' "$RUNNER_TEMP/bench.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
