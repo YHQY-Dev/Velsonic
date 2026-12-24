@@ -1,4 +1,4 @@
-// Package wasapi provides event-driven Windows shared-mode audio output.
+// Package wasapi provides event-driven Windows shared and exclusive audio output.
 package wasapi
 
 import "errors"

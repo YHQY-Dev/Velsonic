@@ -23,12 +23,12 @@ func (d *Device) prepare(id string, q *queue, out outputFunc) (*session, error) 
 	go func() {
 		prepared := false
 		err := apartment(func(enum *object) error {
-			s, err := connect(enum, id, d.wave, d.QueueFrames())
+			s, err := d.connect(enum, id)
 			if err != nil {
 				return err
 			}
 			defer s.close()
-			a.info = Info{ID: s.id, Default: id == "", BufferFrames: int(s.frames), Latency: s.latency}
+			a.info = Info{ID: s.id, Default: id == "", BufferFrames: int(s.frames), Latency: s.latency, Exclusive: d.exclusive, Encoding: d.options.Encoding}
 			prepared = true
 			ready <- nil
 			if !<-a.grant {

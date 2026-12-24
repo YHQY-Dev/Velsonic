@@ -19,6 +19,8 @@ type Info struct {
 	BufferFrames int
 	Latency      time.Duration
 	MMCSS        bool
+	Exclusive    bool
+	Encoding     Encoding
 }
 
 type request struct {
@@ -29,6 +31,8 @@ type request struct {
 // Device implements velsonic.Device. Use Open, then velsonic.NewEngine.
 type Device struct {
 	wave            wave
+	exclusive       bool
+	options         ExclusiveOptions
 	format          v.Format
 	id              string
 	current         atomic.Pointer[Info]
@@ -52,11 +56,14 @@ func Open(id string) (*Device, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newDevice(id, w), nil
+}
+func newDevice(id string, w wave) *Device {
 	return &Device{
 		wave: w, format: w.format(), id: id,
 		stop: make(chan struct{}), done: make(chan struct{}),
 		switches: make(chan request),
-	}, nil
+	}
 }
 func (d *Device) Format() v.Format { return d.format }
 func (d *Device) QueueFrames() int { return max(4096, d.format.SampleRate/4) }
@@ -197,6 +204,22 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 			}
 			def, probeErr := currentDefault()
 			if probeErr != nil || def == active.info.ID {
+				continue
+			}
+		}
+		// An exclusive client cannot open a second stream on itself.
+		// Switching between pinned and default may only change the policy.
+		if d.exclusive && r.reply != nil {
+			target := r.id
+			if target == "" {
+				target, _ = currentDefault()
+			}
+			if target == active.info.ID {
+				id = r.id
+				info := active.info
+				info.Default = id == ""
+				d.current.Store(&info)
+				r.reply <- nil
 				continue
 			}
 		}

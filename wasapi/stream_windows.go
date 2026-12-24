@@ -33,7 +33,10 @@ type stream struct {
 	frames, padding       uint32
 	freq, ticks           uint64
 	latency               time.Duration
-	data                  *float32
+	data                  unsafe.Pointer
+	exclusive             bool
+	pcm                   []float32
+	width, valid          int
 	running               bool
 }
 
@@ -52,7 +55,7 @@ func (s *stream) service(iid *guid, dst **object) error {
 	hr, _, _ := syscall.SyscallN(s.client.fn(14), s.client.addr(), uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(dst)))
 	return result("GetService", hr)
 }
-func connect(enum *object, id string, w wave, limit int) (*stream, error) {
+func (d *Device) connect(enum *object, id string) (*stream, error) {
 	dev, err := endpoint(enum, id)
 	if err != nil {
 		return nil, err
@@ -65,29 +68,37 @@ func connect(enum *object, id string, w wave, limit int) (*stream, error) {
 	if s.client, err = activate(dev); err != nil {
 		return nil, err
 	}
-	if err = s.init(w, limit); err != nil {
+	s.exclusive = d.exclusive
+	if err = s.init(dev, d); err != nil {
 		s.close()
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *stream) init(w wave, limit int) error {
-	c := s.client
-	const eventCallback = 0x40000
-	const convertPCM = 0x80000000 | 0x08000000
-	// Shared mode, default period. Keep the original engine rate and layout
-	// during reroutes, even if the new endpoint's mix format differs.
-	hr, _, _ := syscall.SyscallN(c.fn(3), c.addr(), 0, eventCallback|convertPCM, 0, 0, uintptr(unsafe.Pointer(&w)), 0)
-	if err := result("Initialize", hr); err != nil {
-		return err
+const eventCallback = 0x40000
+
+func (s *stream) init(dev *object, d *Device) error {
+	w := d.wave
+	if s.exclusive {
+		if err := s.initExclusive(dev, w, d.options.Period); err != nil {
+			return err
+		}
+	} else {
+		const convertPCM = 0x80000000 | 0x08000000
+		c := s.client
+		hr, _, _ := syscall.SyscallN(c.fn(3), c.addr(), 0, eventCallback|convertPCM, 0, 0, uintptr(unsafe.Pointer(&w)), 0)
+		if err := result("Initialize", hr); err != nil {
+			return err
+		}
 	}
+	c := s.client
 	h, _, e := createEvent.Call(0, 0, 0, 0)
 	if h == 0 {
 		return e
 	}
 	s.event = syscall.Handle(h)
-	hr, _, _ = syscall.SyscallN(c.fn(13), c.addr(), h)
+	hr, _, _ := syscall.SyscallN(c.fn(13), c.addr(), h)
 	if err := result("SetEventHandle", hr); err != nil {
 		return err
 	}
@@ -95,8 +106,12 @@ func (s *stream) init(w wave, limit int) error {
 	if err := result("GetBufferSize", hr); err != nil {
 		return err
 	}
-	if s.frames == 0 || int(s.frames) > limit {
+	if s.frames == 0 || int(s.frames) > d.QueueFrames() || (s.exclusive && int(s.frames)*2 > d.QueueFrames()) {
 		return errTimeline
+	}
+	if w.subformat != floatFormat {
+		s.width, s.valid = int(w.bits/8), int(w.validBits)
+		s.pcm = make([]float32, int(s.frames)*int(w.channels))
 	}
 	var delay int64
 	hr, _, _ = syscall.SyscallN(c.fn(5), c.addr(), uintptr(unsafe.Pointer(&delay)))
@@ -132,6 +147,10 @@ func (s *stream) update(q *queue, rate uint32) error {
 	if err := result("GetPosition", hr); err != nil {
 		return err
 	}
+	// Exclusive event mode alternates full buffers, never partial padding.
+	if s.exclusive {
+		return q.present(s.ticks, s.freq, rate, 0)
+	}
 	hr, _, _ = syscall.SyscallN(s.client.fn(6), s.client.addr(), uintptr(unsafe.Pointer(&s.padding)))
 	if err := result("GetCurrentPadding", hr); err != nil {
 		return err
@@ -160,11 +179,17 @@ func (s *stream) write(q *queue, out outputFunc) error {
 	if err := result("GetBuffer", hr); err != nil {
 		return err
 	}
-	dst := unsafe.Slice(s.data, int(n)*q.channels)
+	dst := s.pcm
+	if dst == nil {
+		dst = unsafe.Slice((*float32)(s.data), int(n)*q.channels)
+	}
 	err := q.fill(dst, out)
+	if err == nil && s.pcm != nil {
+		packPCM(unsafe.Slice((*byte)(s.data), len(dst)*s.width), dst, s.width, s.valid)
+	}
 	s.data = nil
 	if err != nil {
-		syscall.SyscallN(r.fn(4), r.addr(), 0, 0)
+		syscall.SyscallN(r.fn(4), r.addr(), uintptr(n), 2) // AUDCLNT_BUFFERFLAGS_SILENT
 		return rejected{err}
 	}
 	hr, _, _ = syscall.SyscallN(r.fn(4), r.addr(), uintptr(n), 0)
