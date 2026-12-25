@@ -72,6 +72,8 @@ defer engine.Close()
 - 设备失效时保留尚未确认呈现的帧，按原选择策略重连，约 5 秒仍未恢复则结束引擎并通过 `Engine.Close()` 返回错误。指定端点不会自动改播到其他声卡。切换或断开可能短暂停顿；若末次时钟不可读，少量音频可能重复。
 - 默认测试不打开声卡。在 Windows 上设置 `VELSONIC_WASAPI_TEST=1` 再运行 `go test ./test -run TestWASAPISilent -count=1 -v`，可用静音 PCM 验证真实设备播放和切换。
 
+普通共享输出在适合的设备上（默认周期 10～20 ms，缓冲大于 1.5 且不超过 2.5 个周期），空设备启动时预填约 1.5 个周期，所有播放器的尾帧呈现完毕后可将空闲静音缩至约 1.25 个周期。设备启动时若已有活跃播放器或需要重放的帧，仍使用完整缓冲。启动阶段在事件之间额外读取一次硬件时钟，不提前报告进度。进入持续播放后恢复填满设备缓冲；若事件到来时发现缓冲已空，本次连接不再缩短预填。该策略不用于独占或 `OpenLowLatency`。
+
 共享模式在所有播放器都暂停、停止或结束，且最后一帧有效 PCM 已呈现后，等待 250 ms 再挂起设备流。挂起期间保留设备和时钟，每秒检查一次设备状态；播放或定位会唤醒输出。独占模式不挂起。共享输出为未呈现数据预留 125 ms（至少 4096 帧），不改变播放器的解码缓冲配置。
 
 需要最短共享周期时可显式选择 `wasapi.OpenLowLatency(id)`（Windows 10 或更高版本）。它使用 `IAudioClient3` 请求端点支持的最短周期，启动成功后可读 `Info().PeriodFrames`。设备不支持时启动报错，不自动降级。周期可能与普通模式相同，也可能让同一端点的其他应用增加 CPU 消耗；默认仍建议 `Open`。设置 `VELSONIC_WASAPI_TEST=1 VELSONIC_WASAPI_LOW_LATENCY=1` 后运行 `go test ./test -run '^$' -bench 'SharedStart/(native|low)$' -benchtime=10x` 对照测量。
@@ -150,7 +152,8 @@ defer engine.Close()
 
 Windows 共享输出测试（静音 PCM，单独运行）：
 
-- `VELSONIC_WASAPI_PROFILE=60s go test ./test -run '^TestPlaybackProfile$' -count=1 -v`：记录格式探测、设备启动、首次回调、首次呈现进度和进程 CPU 消耗。加 `VELSONIC_WASAPI_PAUSED=1` 测暂停。相隔超过 1 ms 的读取计为新批次，不等同于线程唤醒次数。用独立进程交替测量，不要同时开 CPU 采样。
+- `VELSONIC_WASAPI_PROFILE=60s go test ./test -run '^TestPlaybackProfile$' -count=1 -v`：记录格式探测、设备启动、首次回调、首次呈现进度、进程 CPU 消耗及周期计数。`clockOnly` 是无新 PCM 的回调数；`largestRefill` 达到设备容量可能意味着设备缓冲耗尽，与播放器 PCM 欠载不同。加 `VELSONIC_WASAPI_PAUSED=1` 测暂停。相隔超过 1 ms 的读取计为新批次，不等同于线程唤醒次数。用独立进程交替测量，不要同时开 CPU 采样。可用 `VELSONIC_PROFILE_PIN=1` 固定当前默认端点，或 `VELSONIC_PROFILE_NATIVE=1` 将源采样率设为设备采样率，分别排查默认设备轮询和重采样开销。渲染线程周期只统计初始设备线程，测试期间不要切换设备；周期数不等于 CPU 时间。
+- `VELSONIC_WASAPI_TEST=1 go test ./test -run '^$' -bench 'SharedReuse|SharedResume' -benchtime=20x`：分开测热设备连续换曲、预加载、暂停 120 ms 后恢复和暂停 450 ms 后恢复。指标是首次观察到的呈现进度，不代表扬声器实际发声时间。
 - `VELSONIC_WASAPI_LIFETIME=1 go test ./test -run '^TestSharedLifetime$' -count=1 -v`：重复打开、观察默认端点并关闭，检查句柄和 goroutine 是否持续增长。
 - `VELSONIC_WASAPI_SOAK=2h go test ./test -run '^TestSharedSoak$' -timeout=125m -count=1 -v`：检查呈现进度、欠载和资源趋势。可设为 10 秒至 24 小时，超时须相应延长。
 
