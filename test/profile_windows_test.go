@@ -19,18 +19,36 @@ import (
 // thread writes these counters; the test reads them after Close joins it.
 type measuredDevice struct {
 	*wasapi.Device
-	calls int64
-	first time.Time
+	calls            int64
+	first            time.Time
+	initial, largest int
+	clockOnly        int64
+	renderID         atomic.Uint32
 }
 
 func (d *measuredDevice) Start(out func([]float32, int64) error, fail func(error)) error {
+	channels := d.Format().Channels
 	return d.Device.Start(func(dst []float32, at int64) error {
+		frames := len(dst) / channels
 		if d.calls == 0 {
 			d.first = time.Now()
+			d.initial = frames
+			id, _, _ := getThreadID.Call()
+			d.renderID.Store(uint32(id))
+		} else if frames == 0 {
+			d.clockOnly++
+		} else {
+			d.largest = max(d.largest, frames)
 		}
 		d.calls++
 		return out(dst, at)
 	}, fail)
+}
+
+// A full-buffer refill after priming can indicate empty endpoint padding,
+// which is distinct from starvation of a player's decoded PCM ring.
+func (d *measuredDevice) reportWrites(t testing.TB) {
+	t.Logf("initialFrames=%d largestRefill=%d capacity=%d clockOnly=%d", d.initial, d.largest, d.Info().BufferFrames, d.clockOnly)
 }
 
 type measuredSource struct {
@@ -49,10 +67,35 @@ func (s *measuredSource) Read(p []float32) (int, error) {
 	return s.silentSource.Read(p)
 }
 
-var getHandles = syscall.NewLazyDLL("kernel32.dll").NewProc("GetProcessHandleCount")
+var kernel32 = syscall.NewLazyDLL("kernel32.dll")
+var getHandles = kernel32.NewProc("GetProcessHandleCount")
+var getCycles = kernel32.NewProc("QueryProcessCycleTime")
+var getThreadID = kernel32.NewProc("GetCurrentThreadId")
+var openThread = kernel32.NewProc("OpenThread")
+var queryThreadCycles = kernel32.NewProc("QueryThreadCycleTime")
+
+// Read the initial render apartment from the observer thread, not from
+// the event loop. Run on a stable endpoint; replacement creates a new thread.
+func renderCounter(t testing.TB, id uint32) func() uint64 {
+	t.Helper()
+	const queryLimitedInformation = 0x0800
+	h, _, err := openThread.Call(queryLimitedInformation, 0, uintptr(id))
+	if h == 0 {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { check(t, syscall.CloseHandle(syscall.Handle(h))) })
+	return func() uint64 {
+		var cycles uint64
+		if ok, _, err := queryThreadCycles.Call(h, uintptr(unsafe.Pointer(&cycles))); ok == 0 {
+			t.Fatal(err)
+		}
+		return cycles
+	}
+}
 
 type resources struct {
 	cpu                  time.Duration
+	cycles               uint64
 	handles              uint32
 	goroutines, threads  int
 	heap, alloc, objects uint64
@@ -65,6 +108,9 @@ func snapshot(t testing.TB) resources {
 	check(t, err)
 	var a, b, k, u syscall.Filetime
 	if ok, _, err := getHandles.Call(uintptr(h), uintptr(unsafe.Pointer(&r.handles))); ok == 0 {
+		t.Fatal(err)
+	}
+	if ok, _, err := getCycles.Call(uintptr(h), uintptr(unsafe.Pointer(&r.cycles))); ok == 0 {
 		t.Fatal(err)
 	}
 	r.goroutines = runtime.NumGoroutine()
@@ -91,7 +137,22 @@ func TestPlaybackProfile(t *testing.T) {
 		t.Fatal(raw)
 	}
 	start := time.Now()
-	dev, err := wasapi.Open("")
+	id := ""
+	if os.Getenv("VELSONIC_PROFILE_PIN") == "1" {
+		list, err := wasapi.Devices()
+		check(t, err)
+		for _, ep := range list {
+			if ep.Default {
+				id = ep.ID
+				break
+			}
+		}
+		if id == "" {
+			t.Fatal("no default endpoint to pin")
+		}
+		start = time.Now()
+	}
+	dev, err := wasapi.Open(id)
 	check(t, err)
 	probed := time.Now()
 	d := &measuredDevice{Device: dev}
@@ -99,7 +160,9 @@ func TestPlaybackProfile(t *testing.T) {
 	check(t, err)
 	defer e.Close()
 	f := e.Format()
-	f.SampleRate = 44100
+	if os.Getenv("VELSONIC_PROFILE_NATIVE") != "1" {
+		f.SampleRate = 44100
+	}
 	f.TotalFrames = -1
 	src := &measuredSource{silentSource: silentSource{f, int(^uint(0) >> 1)}}
 	p := play(t, e, src, v.Options{BufferFrames: e.Format().SampleRate / 4, PrebufferFrames: e.Format().SampleRate / 40})
@@ -119,6 +182,8 @@ func TestPlaybackProfile(t *testing.T) {
 	// Let the default endpoint observer start and queued PCM drain.
 	time.Sleep(1200 * time.Millisecond)
 	runtime.GC()
+	cycles := renderCounter(t, d.renderID.Load())
+	threadBefore := cycles()
 	before := snapshot(t)
 	reads, bursts := src.reads.Load(), src.bursts.Load()
 	pos := p.Status().Position
@@ -126,15 +191,20 @@ func TestPlaybackProfile(t *testing.T) {
 	time.Sleep(window)
 	elapsed := time.Since(at)
 	after := snapshot(t)
+	threadAfter := cycles()
 	st := p.Status()
 	reads = src.reads.Load() - reads
 	bursts = src.bursts.Load() - bursts
 	check(t, e.Close())
 	t.Logf("probe=%s open=%s callback=%s progress=%s callbacks=%d reads=%d bursts=%d cpu=%.3f%% heap=%d->%d bytes=%d allocs=%d handles=%d->%d goroutines=%d->%d threadProfiles=%d->%d underruns=%d", probed.Sub(start), opened.Sub(start), d.first.Sub(start), progress.Sub(start), d.calls, reads, bursts, 100*float64(after.cpu-before.cpu)/float64(elapsed), before.heap, after.heap, after.alloc-before.alloc, after.objects-before.objects, before.handles, after.handles, before.goroutines, after.goroutines, before.threads, after.threads, st.Underruns)
+	// Cycle counts supplement the quantized process times. Do not convert
+	// cycles to CPU time: the effective frequency can change during a run.
+	t.Logf("sourceHz=%d pinned=%t process cycles/s=%.0f render cycles/s=%.0f", f.SampleRate, id != "", float64(after.cycles-before.cycles)/elapsed.Seconds(), float64(threadAfter-threadBefore)/elapsed.Seconds())
+	d.reportWrites(t)
 	if paused && (reads != 0 || st.Position != pos) {
 		t.Fatal("paused stream advanced", reads, pos, st)
 	}
-	if st.Err != nil || st.Underruns != 0 || !paused && st.Position-pos < int64(0.95*elapsed.Seconds()*44100) {
+	if st.Err != nil || st.Underruns != 0 || !paused && st.Position-pos < int64(0.95*elapsed.Seconds()*float64(f.SampleRate)) {
 		t.Fatal(st)
 	}
 }

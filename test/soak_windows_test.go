@@ -23,8 +23,9 @@ func TestSharedSoak(t *testing.T) {
 	if duration < 10*time.Second || duration > 24*time.Hour {
 		t.Fatal("duration must be 10s to 24h")
 	}
-	d, err := wasapi.OpenStereo("", 48000)
+	dev, err := wasapi.OpenStereo("", 48000)
 	check(t, err)
+	d := &measuredDevice{Device: dev}
 	e, err := v.NewEngineAsync(d)
 	check(t, err)
 	defer e.Close()
@@ -75,4 +76,5 @@ func TestSharedSoak(t *testing.T) {
 		t.Fatal(st)
 	}
 	check(t, e.Close())
+	d.reportWrites(t)
 }

@@ -135,6 +135,53 @@ func BenchmarkSharedReuse(b *testing.B) {
 	}
 }
 
+// Unlike rapid player replacement, these cases let the endpoint reach its
+// full steady-state depth before entering idle or parking. Use a fixed Nx.
+func BenchmarkSharedResume(b *testing.B) {
+	if os.Getenv("VELSONIC_WASAPI_TEST") != "1" {
+		b.Skip("requires a Windows render device")
+	}
+	for _, delay := range []time.Duration{120 * time.Millisecond, 450 * time.Millisecond} {
+		b.Run(delay.String(), func(b *testing.B) {
+			dev, err := wasapi.Open("")
+			check(b, err)
+			d := &measuredDevice{Device: dev}
+			e, err := v.NewEngine(d)
+			check(b, err)
+			defer e.Close()
+			f := e.Format()
+			f.TotalFrames = -1
+			p := play(b, e, &silentSource{f, int(^uint(0) >> 1)}, v.Options{})
+			var total time.Duration
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				b.StopTimer()
+				time.Sleep(180 * time.Millisecond)
+				check(b, p.Pause())
+				time.Sleep(delay)
+				pos := p.Status().Position
+				b.StartTimer()
+				start := time.Now()
+				check(b, p.Play())
+				for p.Status().Position <= pos {
+					if time.Since(start) > 3*time.Second {
+						b.Fatal(p.Status())
+					}
+					time.Sleep(time.Millisecond)
+				}
+				total += time.Since(start)
+			}
+			b.StopTimer()
+			if st := p.Status(); st.Err != nil || st.Underruns != 0 {
+				b.Fatal(st)
+			}
+			check(b, e.Close())
+			d.reportWrites(b)
+			b.ReportMetric(float64(total)/1e6/float64(b.N), "ms/resume")
+		})
+	}
+}
+
 // Compare in separate processes with -benchtime=1x for cold-start timings.
 // First observed presentation is not a measurement of acoustic latency.
 func BenchmarkSharedStart(b *testing.B) {
