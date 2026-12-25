@@ -27,6 +27,7 @@ func mmcss() uintptr {
 }
 
 type stream struct {
+	startup               startupWindow
 	period                uint32
 	client, render, clock *object
 	event                 syscall.Handle
@@ -114,6 +115,13 @@ func (s *stream) init(dev *object, d *Device) error {
 	if s.frames == 0 || int(s.frames) > d.QueueFrames() || (s.exclusive && int(s.frames)*2 > d.QueueFrames()) {
 		return errTimeline
 	}
+	if !s.exclusive && !d.lowLatency && d.idle != nil {
+		var normal int64
+		hr, _, _ = syscall.SyscallN(c.fn(9), c.addr(), uintptr(unsafe.Pointer(&normal)), 0)
+		if int32(hr) >= 0 {
+			s.startup = startupPeriod(normal, w.rate, s.frames)
+		}
+	}
 	if w.subformat != floatFormat {
 		s.width, s.valid = int(w.bits/8), int(w.validBits)
 		s.pcm = make([]float32, int(s.frames)*int(w.channels))
@@ -179,7 +187,7 @@ func (s *stream) update(q *queue, rate uint32) error {
 type rejected struct{ error }
 
 func (s *stream) write(q *queue, out outputFunc) error {
-	n := s.frames - s.padding
+	n := s.startup.available(s.frames, s.padding)
 	if n == 0 {
 		return nil
 	}
@@ -196,6 +204,8 @@ func (s *stream) write(q *queue, out outputFunc) error {
 	dst := s.pcm
 	if dst == nil {
 		dst = unsafe.Slice((*float32)(s.data), int(n)*q.channels)
+	} else {
+		dst = dst[:int(n)*q.channels]
 	}
 	err := q.fill(dst, out)
 	if err == nil && s.pcm != nil {

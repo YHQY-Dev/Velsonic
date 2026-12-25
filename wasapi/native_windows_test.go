@@ -89,4 +89,21 @@ func TestExclusiveAlignmentAndWrite(t *testing.T) {
 	if err != nil || !committed || q.sent != 2 || native != [8]byte{0, 128, 255, 127, 0, 0, 0, 64} {
 		t.Fatal(native, err)
 	}
+	// A reduced shared write must pack only the requested prefix, not
+	// the entire PCM workspace allocated for the physical endpoint.
+	s.exclusive = false
+	s.frames = 4
+	s.pcm = make([]float32, 8)
+	s.startup = startupWindow{depth: 2, left: 1}
+	committed = false
+	err = s.write(&q, func(dst []float32, _ int64) error {
+		if len(dst) != 4 {
+			t.Fatal("oversized shared write", len(dst))
+		}
+		clear(dst)
+		return nil
+	})
+	if err != nil || !committed || q.sent != 4 || q.end != 4 || native != [8]byte{} {
+		t.Fatal(native, q.sent, q.end, err)
+	}
 }

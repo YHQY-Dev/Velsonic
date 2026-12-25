@@ -42,6 +42,11 @@ func (d *Device) prepare(id string, q *queue, out outputFunc) (*session, error) 
 			}
 			a.info.MMCSS = h != 0
 			q.restart()
+			// With an active player or retained PCM there is no leading
+			// idle silence to remove. Keep the normal cold-start reserve.
+			if s.startup.depth != 0 && (q.sent < q.end || !d.idle()) {
+				s.startup.left = 0
+			}
 			err = s.write(q, out)
 			if err == nil {
 				err = s.start()
@@ -88,6 +93,7 @@ func (s *stream) renderLoop(q *queue, out outputFunc, d *Device, stop <-chan str
 	rate := d.wave.rate
 	last := time.Now()
 	var since time.Time
+	probe := false
 	for {
 		select {
 		case <-stop:
@@ -100,14 +106,18 @@ func (s *stream) renderLoop(q *queue, out outputFunc, d *Device, stop <-chan str
 			return nil
 		default:
 		}
-		event, err := syscall.WaitForSingleObject(s.event, 50)
+		wait := uint32(50)
+		if probe {
+			wait = s.startup.probeMS
+		}
+		event, err := syscall.WaitForSingleObject(s.event, wait)
 		if err != nil {
 			return err
 		}
 		if time.Since(last) > time.Second {
 			return errStalled
 		}
-		if event == syscall.WAIT_TIMEOUT {
+		if event == syscall.WAIT_TIMEOUT && !probe {
 			continue
 		}
 		before := q.heard
@@ -117,6 +127,27 @@ func (s *stream) renderLoop(q *queue, out outputFunc, d *Device, stop <-chan str
 		if q.heard > before {
 			last = time.Now()
 		}
+		if event == syscall.WAIT_TIMEOUT {
+			// One extra clock observation per startup event, never a
+			// predicted position or a second write to the native buffer.
+			probe = false
+			if q.heard > before {
+				if err := out(nil, q.heard); err != nil {
+					return rejected{err}
+				}
+			}
+			continue
+		}
+		if s.startup.depth != 0 && (s.padding == 0 || s.startup.left > 0 || !since.IsZero()) {
+			activated := false
+			select {
+			case <-d.wake:
+				activated = true
+			default:
+			}
+			s.startup.event(s.padding, activated, !since.IsZero() && d.idle())
+		}
+		probe = s.startup.left > 0
 		if err := s.write(q, out); err != nil {
 			return err
 		}
@@ -124,6 +155,7 @@ func (s *stream) renderLoop(q *queue, out outputFunc, d *Device, stop <-chan str
 			since = time.Time{}
 			continue
 		}
+		probe = false
 		if since.IsZero() {
 			since = time.Now()
 			continue
@@ -137,6 +169,7 @@ func (s *stream) renderLoop(q *queue, out outputFunc, d *Device, stop <-chan str
 		if !s.running {
 			return nil
 		}
+		s.startup.quiet = false
 		last, since = time.Now(), time.Time{}
 	}
 }
