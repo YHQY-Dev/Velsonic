@@ -105,6 +105,7 @@ jobs:
       - run: go test ./test -shuffle=on -cpu=1,4 -count=5 -timeout=2m
       - run: go test ./internal/clock -run='^$' -fuzz=FuzzPosition -fuzztime=10s
       - run: go test ./internal/render -run='^$' -fuzz=FuzzGaplessChunks -fuzztime=10s
+      - run: go test ./wasapi -run='^$' -fuzz=FuzzQueueHandoff -fuzztime=10s
       - name: Coverage and benchmark report
         run: |
           go test -coverpkg=./... -coverprofile="$RUNNER_TEMP/coverage.out" ./...
