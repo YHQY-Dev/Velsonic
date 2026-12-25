@@ -198,7 +198,7 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 		if err != nil {
 			return nil, err
 		}
-		if err = a.begin(); err != nil {
+		if err = a.begin(d.stop); err != nil {
 			return nil, err
 		}
 		d.current.Store(&a.info)
@@ -294,14 +294,13 @@ func (d *Device) supervise(ready chan<- error, prepare func(string) (*session, e
 			previous := active.finish()
 			active = nil
 			if fatal, ok := previous.(rejected); ok {
-				next.grant <- false
-				<-next.done
+				next.discard()
 				if r.reply != nil {
 					r.reply <- fatal.error
 				}
 				return fatal.error
 			}
-			changeErr = next.begin()
+			changeErr = next.begin(d.stop)
 			if changeErr == nil {
 				active = next
 				id = r.id

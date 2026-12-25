@@ -5,6 +5,8 @@ package wasapi
 import (
 	"syscall"
 	"time"
+
+	v "github.com/YHQY-Dev/velsonic"
 )
 
 // Each client has its own apartment. A replacement can negotiate while the
@@ -61,7 +63,20 @@ func (d *Device) prepare(id string, q *queue, out outputFunc) (*session, error) 
 	return a, nil
 }
 func (a *session) finish() error { close(a.stop); return <-a.done }
-func (a *session) begin() error {
+func (a *session) discard() {
+	a.grant <- false
+	<-a.done
+}
+
+func (a *session) begin(stop <-chan struct{}) error {
+	// Close may have arrived during negotiation or the previous client's
+	// final clock read. Never prime an already cancelled replacement.
+	select {
+	case <-stop:
+		a.discard()
+		return v.ErrClosed
+	default:
+	}
 	a.grant <- true
 	err := <-a.started
 	if err != nil {
